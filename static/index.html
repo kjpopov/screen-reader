@@ -25,10 +25,14 @@
     <div class="titlebar-right">pocket&#8209;reader <span class="dim">· powered by pocket&#8209;tts</span></div>
   </header>
 
-  <div class="workspace">
+  <div class="workspace" id="workspace">
+
+    <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true">
+      <svg viewBox="0 0 16 16" width="12" height="12"><path d="M10 2 5 8l5 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
 
     <!-- Sidebar: configuration, styled as a commented config block -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <form id="config-form">
 
         <div class="config-block">
@@ -71,6 +75,7 @@
           <div class="speed-marks">
             <span>slow</span><span>normal</span><span>fast</span>
           </div>
+          <p class="hint">applies to replay &middot; pitch stays natural</p>
         </div>
 
         <div class="config-actions">

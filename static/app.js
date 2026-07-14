@@ -21,6 +21,9 @@
    ============================================================ */
 
 // ---------- DOM ----------
+const workspace = document.getElementById("workspace");
+const sidebarToggle = document.getElementById("sidebar-toggle");
+
 const form = document.getElementById("config-form");
 const textInput = document.getElementById("text-input");
 const wordCountEl = document.getElementById("word-count");
@@ -66,6 +69,16 @@ let estimateRafId = null;
 let estimateStartTs = null;
 let generating = false;
 let scrubbing = false;
+
+// ============================================================
+// Sidebar collapse
+// ============================================================
+
+sidebarToggle.addEventListener("click", () => {
+  const collapsed = workspace.classList.toggle("collapsed");
+  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  sidebarToggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+});
 
 // ============================================================
 // Init
@@ -123,10 +136,16 @@ function updateSpeedLabel() {
 speedSlider.addEventListener("input", () => {
   currentSpeed = parseFloat(speedSlider.value);
   updateSpeedLabel();
-  if (player) player.setPlaybackRate(currentSpeed);
   if (finalAudio.src) finalAudio.playbackRate = currentSpeed;
 });
 updateSpeedLabel();
+
+function setPreservesPitch(el, value) {
+  el.preservesPitch = value;
+  el.mozPreservesPitch = value;
+  el.webkitPreservesPitch = value;
+}
+setPreservesPitch(finalAudio, true);
 
 // ============================================================
 // Reader pane rendering
@@ -210,15 +229,23 @@ function formatTime(sec) {
 // ============================================================
 
 function startEstimateHighlight() {
-  const wordsPerMinute = 155 * currentSpeed;
-  const wordsPerMs = wordsPerMinute / 60000;
+  // Natural speaking pace of the voice itself (words per second of
+  // generated audio) — this is now decoupled from the speed slider,
+  // since live playback always runs at the voice's natural pitch/speed.
+  const wordsPerSecond = 155 / 60;
   estimateStartTs = performance.now();
 
   function tick() {
-    const elapsedMs = performance.now() - estimateStartTs;
-    let idx = Math.floor(elapsedMs * wordsPerMs);
+    const elapsedWallSec = (performance.now() - estimateStartTs) / 1000;
+    // Never let the highlight run ahead of audio that's actually been
+    // synthesized and scheduled yet — this is what caused it to feel
+    // random when generation briefly lagged behind the wall clock.
+    const availableAudioSec = player ? player.audioSecondsScheduled : 0;
+    const safeElapsedSec = Math.min(elapsedWallSec, availableAudioSec);
+
+    let idx = Math.floor(safeElapsedSec * wordsPerSecond);
     if (idx >= wordSpans.length) idx = wordSpans.length - 1;
-    highlightWord(idx);
+    if (idx >= 0) highlightWord(idx);
     estimateRafId = requestAnimationFrame(tick);
   }
   estimateRafId = requestAnimationFrame(tick);
@@ -234,9 +261,8 @@ function stopEstimateHighlight() {
 // ============================================================
 
 class StreamingPlayer {
-  constructor(playbackRate) {
+  constructor() {
     this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    this.playbackRate = playbackRate;
     this.sampleRate = 0;
     this.numChannels = 0;
     this.bitsPerSample = 16;
@@ -252,10 +278,10 @@ class StreamingPlayer {
     this.onFirstAudio = null;
     this.onAllPlaybackComplete = null;
     this.stopped = false;
-  }
-
-  setPlaybackRate(rate) {
-    this.playbackRate = rate;
+    // Real seconds of audio actually decoded & scheduled so far. Always
+    // plays back at the voice's natural rate — no pitch/speed distortion —
+    // so this is also true wall-clock playback duration.
+    this.audioSecondsScheduled = 0;
   }
 
   push(chunk) {
@@ -336,12 +362,12 @@ class StreamingPlayer {
 
       const source = this.audioContext.createBufferSource();
       source.buffer = buffer;
-      source.playbackRate.value = this.playbackRate;
       source.connect(this.audioContext.destination);
 
       const startAt = Math.max(this.audioContext.currentTime, this.nextStartTime);
-      const duration = frames / this.sampleRate / this.playbackRate;
+      const duration = frames / this.sampleRate;
       this.nextStartTime = startAt + duration;
+      this.audioSecondsScheduled += duration;
 
       this.pendingSources++;
       source.onended = () => {
@@ -449,7 +475,7 @@ async function generate() {
   }
 
   abortController = new AbortController();
-  player = new StreamingPlayer(currentSpeed);
+  player = new StreamingPlayer();
 
   const genStart = performance.now();
   let firstAudioTime = null;
@@ -494,6 +520,8 @@ async function generate() {
     const blob = new Blob(chunks, { type: "audio/wav" });
     objectUrl = URL.createObjectURL(blob);
     finalAudio.src = objectUrl;
+    setPreservesPitch(finalAudio, true);
+    finalAudio.playbackRate = currentSpeed;
     downloadLink.href = objectUrl;
     downloadLink.setAttribute("aria-disabled", "false");
 
