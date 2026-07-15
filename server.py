@@ -201,9 +201,15 @@ def _romanize_word(word: str) -> str:
     """Best-effort ASCII folding (e.g. é -> e, ñ -> n) so accented Latin
     text from pocket-tts's non-English voices has a shot at matching the
     aligner's dictionary. Not a substitute for proper uroman, but cheap
-    and dependency-free."""
+    and dependency-free.
+
+    Also strips anything that isn't a plain letter or apostrophe —
+    hyphens, digits, and other punctuation aren't in the aligner's
+    alphabet, and a literal "-" would collide with the CTC blank token
+    (index 0), which forced_align() explicitly rejects in targets."""
     normalized = unicodedata.normalize("NFKD", word.lower())
-    return "".join(c for c in normalized if not unicodedata.combining(c))
+    ascii_folded = "".join(c for c in normalized if not unicodedata.combining(c))
+    return "".join(c for c in ascii_folded if c.isalpha() or c == "'")
 
 
 def _forced_align_sync(pcm_bytes: bytes, sample_rate: int, channels: int, text: str):
@@ -219,7 +225,7 @@ def _forced_align_sync(pcm_bytes: bytes, sample_rate: int, channels: int, text: 
     waveform = torch.from_numpy(audio).unsqueeze(0)
 
     if sample_rate != _fa_bundle.sample_rate:
-        waveform = torchaudio.functional.resample(waveform, sample_rate, _fa_bundle.sample_rate)
+        waveform = F.resample(waveform, sample_rate, _fa_bundle.sample_rate)
     waveform = waveform.to(_fa_device)
 
     with torch.inference_mode():
