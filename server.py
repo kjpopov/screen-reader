@@ -17,6 +17,7 @@ Then open http://localhost:7860
 
 import base64
 import json
+import logging
 import os
 import re
 import struct
@@ -26,6 +27,8 @@ import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -295,61 +298,71 @@ async def _synth_sentence(client: httpx.AsyncClient, text: str, voice_url, voice
     return resp.content
 
 
+async def _safe_send_json(ws: WebSocket, payload: dict):
+    """Best-effort send — never raises, even if the socket is already
+    closed/broken, so error-reporting itself can't cause a second,
+    unexplained failure."""
+    try:
+        await ws.send_json(payload)
+    except Exception:
+        pass
+
+
 @app.websocket("/api/tts/ws")
 async def tts_ws(ws: WebSocket):
     await ws.accept()
     try:
-        init = json.loads(await ws.receive_text())
-    except Exception:
-        await ws.close(code=1003)
-        return
-
-    text = (init.get("text") or "").strip()
-    if not text:
-        await ws.send_json({"type": "error", "message": "No text provided."})
-        await ws.close()
-        return
-
-    voice_url = init.get("voice_url") or None
-    voice_wav_bytes = None
-    voice_wav_name = init.get("voice_wav_name") or "voice.wav"
-    if init.get("voice_wav_base64"):
         try:
-            voice_wav_bytes = base64.b64decode(init["voice_wav_base64"])
+            init = json.loads(await ws.receive_text())
         except Exception:
-            pass
+            await _safe_send_json(ws, {"type": "error", "message": "Invalid request."})
+            return
 
-    sentences = split_sentences(text)
-    if not sentences:
-        await ws.send_json({"type": "error", "message": "No text provided."})
-        await ws.close()
-        return
+        text = (init.get("text") or "").strip()
+        if not text:
+            await _safe_send_json(ws, {"type": "error", "message": "No text provided."})
+            return
 
-    word_cursor = 0
-    format_sent = False
-    sample_rate = channels = bits = None
-    all_pcm = bytearray()
+        voice_url = init.get("voice_url") or None
+        voice_wav_bytes = None
+        voice_wav_name = init.get("voice_wav_name") or "voice.wav"
+        if init.get("voice_wav_base64"):
+            try:
+                voice_wav_bytes = base64.b64decode(init["voice_wav_base64"])
+            except Exception:
+                pass
 
-    try:
+        sentences = split_sentences(text)
+        if not sentences:
+            await _safe_send_json(ws, {"type": "error", "message": "No text provided."})
+            return
+
+        word_cursor = 0
+        format_sent = False
+        sample_rate = channels = bits = None
+        all_pcm = bytearray()
+
         async with httpx.AsyncClient(timeout=None) as client:
             for i, sentence in enumerate(sentences):
                 try:
                     wav_bytes = await _synth_sentence(client, sentence, voice_url, voice_wav_bytes, voice_wav_name)
+                    sample_rate, channels, bits, pcm = parse_wav_header(wav_bytes)
                 except httpx.ConnectError:
-                    await ws.send_json({
+                    await _safe_send_json(ws, {
                         "type": "error",
                         "message": f"Could not reach pocket-tts at {POCKET_TTS_URL}. Is `pocket-tts serve` running?",
                     })
-                    await ws.close()
                     return
                 except httpx.HTTPError as exc:
-                    await ws.send_json({"type": "error", "message": f"pocket-tts request failed: {exc}"})
-                    await ws.close()
+                    await _safe_send_json(ws, {"type": "error", "message": f"pocket-tts request failed: {exc}"})
+                    return
+                except Exception as exc:
+                    logging.exception("Failed to synthesize sentence %d", i)
+                    await _safe_send_json(ws, {"type": "error", "message": f"Failed to synthesize sentence {i + 1}: {exc}"})
                     return
 
-                sample_rate, channels, bits, pcm = parse_wav_header(wav_bytes)
                 if not format_sent:
-                    await ws.send_json({
+                    await _safe_send_json(ws, {
                         "type": "format",
                         "sampleRate": sample_rate,
                         "channels": channels,
@@ -361,7 +374,7 @@ async def tts_ws(ws: WebSocket):
                 duration = (len(pcm) / bytes_per_frame / sample_rate) if bytes_per_frame and sample_rate else 0.0
                 n_words = len(sentence.split())
 
-                await ws.send_json({
+                await _safe_send_json(ws, {
                     "type": "sentence",
                     "index": i,
                     "text": sentence,
@@ -374,18 +387,24 @@ async def tts_ws(ws: WebSocket):
                 await ws.send_bytes(pcm)
                 all_pcm.extend(pcm)
 
-        await ws.send_json({"type": "audio_done"})
+        await _safe_send_json(ws, {"type": "audio_done"})
 
         try:
             words = await run_forced_alignment(bytes(all_pcm), sample_rate, channels, text)
-            await ws.send_json({"type": "alignment", "words": words})
+            await _safe_send_json(ws, {"type": "alignment", "words": words})
         except Exception as exc:
-            await ws.send_json({"type": "alignment_error", "message": str(exc)})
+            logging.exception("Forced alignment failed")
+            await _safe_send_json(ws, {"type": "alignment_error", "message": str(exc)})
 
-        await ws.send_json({"type": "done"})
+        await _safe_send_json(ws, {"type": "done"})
 
     except WebSocketDisconnect:
         return
+    except Exception as exc:
+        # Last-resort catch-all: the client always gets an explicit error
+        # message instead of the connection just vanishing.
+        logging.exception("Unexpected error in /api/tts/ws")
+        await _safe_send_json(ws, {"type": "error", "message": f"Unexpected server error: {exc}"})
     finally:
         try:
             await ws.close()

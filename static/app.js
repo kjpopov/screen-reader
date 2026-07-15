@@ -653,12 +653,15 @@ async function generate() {
     return;
   }
   ws.binaryType = "arraybuffer";
+  const thisWs = ws; // pin this exact connection for the guards below
 
   ws.onopen = () => {
-    ws.send(JSON.stringify(initMsg));
+    if (ws !== thisWs) return;
+    thisWs.send(JSON.stringify(initMsg));
   };
 
   ws.onmessage = (event) => {
+    if (ws !== thisWs) return; // stale connection superseded by a newer run
     if (typeof event.data === "string") {
       let msg;
       try {
@@ -733,6 +736,7 @@ async function generate() {
   };
 
   ws.onclose = () => {
+    if (ws !== thisWs) return; // this connection was already superseded
     if (generating && !terminalReached) {
       // Connection dropped before we ever reached a terminal state
       // (playback finished or an explicit error was reported).
