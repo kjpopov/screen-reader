@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import logging
+import os
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .api import router
+from .config import Settings
+
+
+def configure_logging() -> None:
+    log_level_name = os.getenv(
+        "LOG_LEVEL",
+        "INFO",
+    ).upper()
+
+    log_level = getattr(
+        logging,
+        log_level_name,
+        logging.INFO,
+    )
+
+    logging.basicConfig(
+        level=log_level,
+        format=(
+            "%(asctime)s "
+            "%(levelname)s "
+            "%(name)s "
+            "%(message)s"
+        ),
+    )
+
+    # Uvicorn may configure the root logger before importing the application.
+    # Setting the package logger explicitly ensures LOG_LEVEL also applies to
+    # pocket_reader.audio, pocket_reader.api, and related modules.
+    logging.getLogger("pocket_reader").setLevel(
+        log_level
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+) -> FastAPI:
+    configure_logging()
+
+    settings = settings or Settings.from_env()
+
+    app = FastAPI(
+        title="Pocket Reader"
+    )
+
+    app.state.settings = settings
+
+    app.include_router(
+        router,
+        prefix="/api",
+    )
+
+    if settings.static_dir.exists():
+        app.mount(
+            "/static",
+            StaticFiles(
+                directory=settings.static_dir,
+            ),
+            name="static",
+        )
+
+        @app.get("/")
+        async def index() -> FileResponse:
+            return FileResponse(
+                settings.static_dir / "index.html"
+            )
+
+    return app
+
+
+app = create_app()
