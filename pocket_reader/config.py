@@ -9,9 +9,8 @@ from pathlib import Path
 class Settings:
     base_dir: Path
     static_dir: Path
-    pocket_tts_url: str
+    woof_model_dir: Path
     max_text_chars: int
-    max_voice_wav_bytes: int
     alignment_enabled: bool
     alignment_timeout_seconds: float
 
@@ -21,9 +20,8 @@ class Settings:
         return cls(
             base_dir=base_dir,
             static_dir=base_dir / "static",
-            pocket_tts_url=os.getenv("POCKET_TTS_URL", "http://localhost:8000/tts"),
+            woof_model_dir=Path(os.getenv("WOOF_MODEL_DIR", str(base_dir / "underdog-woof"))).expanduser(),
             max_text_chars=int(os.getenv("MAX_TEXT_CHARS", "20000")),
-            max_voice_wav_bytes=int(os.getenv("MAX_VOICE_WAV_BYTES", str(10 * 1024 * 1024))),
             # Disabled by default because the MMS_FA model is large. When enabled,
             # it is loaded in a child process so an OOM/SIGKILL cannot kill uvicorn.
             alignment_enabled=os.getenv("ALIGNMENT_ENABLED", "0").lower() in {"1", "true", "yes"},

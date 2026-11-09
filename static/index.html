@@ -17,7 +17,7 @@
         <span class="dot dot-red"></span><span class="dot dot-yellow"></span><span class="dot dot-green"></span>
         <span class="titlebar-file">reading.txt</span>
       </div>
-      <div class="titlebar-right">pocket&#8209;reader <span class="dim">· powered by pocket&#8209;tts</span></div>
+      <div class="titlebar-right">pocket&#8209;reader <span class="dim">· voice by Underdog Woof</span></div>
     </header>
 
     <div class="workspace" id="workspace">
@@ -35,16 +35,7 @@
 
           <div class="config-block">
             <p class="comment"># voice</p>
-            <div class="tabs" id="voice-tabs" role="tablist" aria-label="Voice source">
-              <button type="button" class="tab active" data-tab="builtin">built&#8209;in</button>
-              <button type="button" class="tab" data-tab="url">url</button>
-              <button type="button" class="tab" data-tab="upload">clone</button>
-            </div>
-            <div class="tab-panel" data-panel="builtin"><select id="voice-select" aria-label="Built-in voice"></select></div>
-            <div class="tab-panel" data-panel="url" hidden><input id="voice-url" type="text" placeholder="hf://.../voice.wav or https://…" spellcheck="false" aria-label="Voice URL"></div>
-            <div class="tab-panel" data-panel="upload" hidden>
-              <label class="file-drop" for="voice-file"><span id="file-drop-label">choose a .wav sample to clone</span><input id="voice-file" type="file" accept="audio/wav,audio/x-wav,.wav"></label>
-            </div>
+            <select id="voice-select" aria-label="Voice"></select>
           </div>
 
           <div class="config-block">

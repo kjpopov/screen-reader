@@ -11,11 +11,7 @@ const form = document.getElementById("config-form");
 const textInput = document.getElementById("text-input");
 const wordCountEl = document.getElementById("word-count");
 const charCountEl = document.getElementById("char-count");
-const voiceTabs = document.getElementById("voice-tabs");
 const voiceSelect = document.getElementById("voice-select");
-const voiceUrlInput = document.getElementById("voice-url");
-const voiceFileInput = document.getElementById("voice-file");
-const fileDropLabel = document.getElementById("file-drop-label");
 const speedSlider = document.getElementById("speed-slider");
 const speedValueEl = document.getElementById("speed-value");
 const generateBtn = document.getElementById("generate-btn");
@@ -37,7 +33,6 @@ const finalAudio = document.getElementById("final-audio");
 // ---------- State ----------
 let wordSpans = [];
 let activeSpan = null;
-let activeTab = "builtin";
 let currentSpeed = 1.0;
 let ws = null;
 let player = null;
@@ -68,6 +63,7 @@ async function loadVoices() {
       option.textContent = voice;
       voiceSelect.appendChild(option);
     }
+    if (data.default) voiceSelect.value = data.default;
   } catch (error) {
     console.error("Could not load voices", error);
     const option = document.createElement("option");
@@ -91,19 +87,6 @@ textInput.addEventListener("input", () => {
   charCountEl.textContent = `${text.length} chars`;
 });
 
-voiceTabs.addEventListener("click", event => {
-  const button = event.target.closest(".tab");
-  if (!button) return;
-  activeTab = button.dataset.tab;
-  for (const tab of voiceTabs.querySelectorAll(".tab")) tab.classList.toggle("active", tab === button);
-  for (const panel of document.querySelectorAll(".tab-panel")) panel.hidden = panel.dataset.panel !== activeTab;
-});
-
-voiceFileInput.addEventListener("change", () => {
-  const file = voiceFileInput.files[0];
-  fileDropLabel.textContent = file ? file.name : "choose a .wav sample to clone";
-});
-
 speedSlider.addEventListener("input", () => {
   currentSpeed = Number.parseFloat(speedSlider.value);
   speedValueEl.textContent = `${currentSpeed.toFixed(2)}×`;
@@ -117,15 +100,6 @@ function setPreservesPitch(element, value) {
   element.webkitPreservesPitch = value;
 }
 setPreservesPitch(finalAudio, true);
-
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-    reader.onerror = () => reject(reader.error || new Error("Could not read file"));
-    reader.readAsDataURL(file);
-  });
-}
 
 async function ensureAudioContext() {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -501,14 +475,7 @@ async function generate(text) {
   setStatus("Connecting…", "busy");
 
   const request = {text};
-  if (activeTab === "builtin" && voiceSelect.value) request.voice_url = voiceSelect.value;
-  if (activeTab === "url" && voiceUrlInput.value.trim()) request.voice_url = voiceUrlInput.value.trim();
-  if (activeTab === "upload") {
-    const file = voiceFileInput.files[0];
-    if (!file) throw new Error("Choose a WAV voice sample first.");
-    request.voice_wav_base64 = await fileToBase64(file);
-    request.voice_wav_name = file.name;
-  }
+  if (voiceSelect.value) request.voice = voiceSelect.value;
 
   const context = await ensureAudioContext();
   player = new StreamingPlayer(context);

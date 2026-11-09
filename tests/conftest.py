@@ -5,4 +5,4 @@ from pocket_reader.config import Settings
 
 @pytest.fixture
 def settings(tmp_path: Path):
-    return Settings(tmp_path, tmp_path / "static", "http://tts.test/tts", 1000, 1024, False, 2.0)
+    return Settings(tmp_path, tmp_path / "static", tmp_path / "woof", 1000, False, 2.0)

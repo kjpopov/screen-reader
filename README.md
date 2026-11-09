@@ -1,14 +1,13 @@
 # Pocket Reader
 
-A screen reader front end for [Kyutai's Pocket TTS](https://github.com/kyutai-labs/pocket-tts).
+A screen reader front end for [Underdog Woof](https://huggingface.co/ConwayResearch/Underdog-Woof),
+a small English TTS model that runs on CPU with numpy only.
 Paste text, pick a voice, and watch it highlight word-by-word in a large-font
 reading pane while it's read aloud — with a downloadable WAV once it's done.
 
 ## How word-follow sync works
 
-Pocket TTS doesn't return word-level timestamps (there's an open request for
-this: [kyutai-labs/pocket-tts#66](https://github.com/kyutai-labs/pocket-tts/issues/66)).
-This app compensates with two layers, both driven over a WebSocket
+Woof doesn't return word-level timestamps. This app compensates with two layers, both driven over a WebSocket
 (`/api/tts/ws`) instead of a plain HTTP stream:
 
 1. **Sentence-chunked synthesis (live tier).** The server splits your text
@@ -30,23 +29,35 @@ precise.
 ## Setup
 
 ```bash
-# 1. Start pocket-tts itself (in one terminal)
-uvx pocket-tts serve --port 8000
-
-# 2. Install and run this app (in another terminal)
 cd pocket-reader
 pip install -r requirements.txt
+
+# Download the model (~41 MB, both voices) next to the app
+hf download ConwayResearch/Underdog-Woof --local-dir underdog-woof
+
 uvicorn server:app --port 7860 --reload
 ```
 
 Then open **http://localhost:7860**.
 
-If your `pocket-tts serve` instance runs on a different host/port, point
-this app at it:
+Woof runs inside the server process (no separate TTS server). If the model lives
+elsewhere, point the app at it:
 
 ```bash
-POCKET_TTS_URL=http://localhost:8000/tts uvicorn server:app --port 7860
+WOOF_MODEL_DIR=~/models/underdog-woof uvicorn server:app --port 7860
 ```
+
+Voices are `juno` (default, faster) and `mira` (more accurate, slower). Each is
+loaded on first use. Voice cloning is not supported by Woof, so the app offers
+only these two voices.
+
+### License
+
+Underdog Woof is free for **non-commercial** use with credit; commercial use
+needs a license from Underdog (license@conway.tech). You may not use its audio to
+train other speech models. See the
+[model license](https://huggingface.co/ConwayResearch/Underdog-Woof/blob/main/LICENSE).
+The UI shows "Voice by Underdog Woof" as the license requires.
 
 ### About the forced-alignment dependency
 
@@ -72,19 +83,17 @@ sentence-level pacing instead of word-perfect sync. Things worth knowing:
   highlighting just holds on the previous word through that gap rather
   than jumping incorrectly.
 
-> **Testing note:** the sentence-chunking + streaming protocol was verified
-> end-to-end against a stub TTS server. The forced-alignment inference
-> itself follows torchaudio's official `MMS_FA` tutorial pattern closely,
-> but couldn't be runtime-tested in the environment this was built in
-> (no room to install torch there) — worth double-checking once you have
-> it running locally.
+> **Testing note:** the sentence-chunking + streaming protocol is covered by
+> the test suite and was verified against the real Woof model. The
+> forced-alignment inference follows torchaudio's official `MMS_FA` tutorial
+> pattern but has not been runtime-tested yet.
 
 ## Notes
 
-- Voice cloning: switch to the "clone" tab and upload a `.wav` sample —
-  it's forwarded to pocket-tts's `voice_wav` parameter.
-- Language is tied to whichever model `pocket-tts serve` was started with
-  (`--language`), so it isn't configurable per-request here.
+- Woof is English-only and has two built-in voices; voice cloning and
+  custom voice URLs are not supported.
+- Synthesis runs on a single worker thread inside the server (Woof shares a
+  global RNG), so concurrent requests are queued.
 - Nothing is persisted server-side; the generated audio only exists as an
   in-memory Blob in the browser until you hit download.
 - The reading-speed slider adjusts *replay* speed only, using the browser's

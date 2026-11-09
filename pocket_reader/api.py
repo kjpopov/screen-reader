@@ -1,57 +1,53 @@
 from __future__ import annotations
 
-import base64
-import binascii
 import logging
 
-import httpx
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from starlette.websockets import WebSocketState
 
 from .alignment import run_alignment
-from .audio import parse_wav
 from .config import Settings
+from .engine import (
+    BITS_PER_SAMPLE,
+    CHANNELS,
+    DEFAULT_VOICE,
+    SAMPLE_RATE,
+    VOICES,
+    WoofEngine,
+    pcm16_to_wav,
+)
 from .errors import (
+    ModelUnavailable,
     PocketReaderError,
-    UpstreamFailure,
     ValidationError,
 )
 from .text import split_sentences
-from .upstream import PocketTTSClient
 
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VOICES = [
-    "alba",
-    "anna",
-    "azelma",
-    "bill_boerst",
-    "caro_davy",
-    "charles",
-    "cosette",
-    "eponine",
-    "eve",
-    "fantine",
-    "george",
-    "jane",
-    "jean",
-    "javert",
-    "marius",
-    "mary",
-    "michael",
-    "paul",
-    "peter_yearsley",
-    "stuart_bell",
-    "vera",
-]
-
 
 def settings_from(scope: Request | WebSocket) -> Settings:
     return scope.app.state.settings
+
+
+def engine_from(scope: Request | WebSocket) -> WoofEngine:
+    return scope.app.state.engine
+
+
+def validate_voice(value: object) -> str:
+    voice = str(value or DEFAULT_VOICE).strip().lower()
+
+    if voice not in VOICES:
+        raise ValidationError(
+            f"Unknown voice {voice!r}. "
+            f"Choose one of: {', '.join(VOICES)}."
+        )
+
+    return voice
 
 
 def validate_text(
@@ -92,16 +88,13 @@ async def send_json(
 
 
 @router.get("/voices")
-async def voices() -> dict[str, list[str]]:
-    return {"voices": VOICES}
+async def voices() -> dict[str, list[str] | str]:
+    return {"voices": list(VOICES), "default": DEFAULT_VOICE}
 
 
 @router.post("/tts")
 async def tts(request: Request):
     settings = settings_from(request)
-
-    client: httpx.AsyncClient | None = None
-    upstream_response: httpx.Response | None = None
 
     try:
         form = await request.form()
@@ -111,54 +104,23 @@ async def tts(request: Request):
             settings,
         )
 
-        voice_url_value = form.get("voice_url")
-        voice_url = (
-            str(voice_url_value).strip()
-            if voice_url_value
-            else None
-        )
+        voice = validate_voice(form.get("voice"))
 
-        upload = form.get("voice_wav")
-        voice_bytes: bytes | None = None
-        voice_name = "voice.wav"
+        pcm = bytearray()
 
-        if (
-            upload is not None
-            and getattr(upload, "filename", "")
-        ):
-            voice_name = upload.filename
-            voice_bytes = await upload.read()
-
-            if len(voice_bytes) > settings.max_voice_wav_bytes:
-                raise ValidationError(
-                    "Voice sample is too large."
+        for sentence in split_sentences(text):
+            pcm.extend(
+                await engine_from(request).synthesize(
+                    sentence,
+                    voice,
                 )
-
-        client = httpx.AsyncClient(timeout=None)
-
-        upstream_client = PocketTTSClient(
-            settings.pocket_tts_url,
-            client,
-        )
-
-        upstream_response = await upstream_client.stream(
-            text=text,
-            voice_url=voice_url,
-            voice_wav=voice_bytes,
-            voice_name=voice_name,
-        )
+            )
 
     except PocketReaderError as exc:
-        if upstream_response is not None:
-            await upstream_response.aclose()
-
-        if client is not None:
-            await client.aclose()
-
-        if isinstance(exc, UpstreamFailure):
-            status_code = exc.status_code
-        elif isinstance(exc, ValidationError):
+        if isinstance(exc, ValidationError):
             status_code = 400
+        elif isinstance(exc, ModelUnavailable):
+            status_code = 503
         else:
             status_code = 502
 
@@ -173,43 +135,22 @@ async def tts(request: Request):
         )
 
     except Exception:
-        if upstream_response is not None:
-            await upstream_response.aclose()
-
-        if client is not None:
-            await client.aclose()
-
         log.exception(
-            "Unexpected error while starting TTS stream"
+            "Unexpected error during speech generation"
         )
 
         return JSONResponse(
             {
                 "error": (
-                    "Unexpected server error while starting "
+                    "Unexpected server error during "
                     "speech generation."
                 )
             },
             status_code=500,
         )
 
-    async def relay():
-        try:
-            async for chunk in upstream_response.aiter_bytes():
-                yield chunk
-
-        except httpx.HTTPError:
-            log.exception(
-                "Upstream TTS audio stream failed"
-            )
-            raise
-
-        finally:
-            await upstream_response.aclose()
-            await client.aclose()
-
-    return StreamingResponse(
-        relay(),
+    return Response(
+        pcm16_to_wav(bytes(pcm)),
         media_type="audio/wav",
         headers={
             "Content-Disposition": (
@@ -251,40 +192,7 @@ async def tts_ws(ws: WebSocket):
             settings,
         )
 
-        voice_url_value = init.get("voice_url")
-        voice_url = (
-            str(voice_url_value).strip()
-            if voice_url_value
-            else None
-        )
-
-        voice_wav_name = str(
-            init.get("voice_wav_name") or "voice.wav"
-        )
-
-        voice_bytes: bytes | None = None
-        encoded_voice = init.get("voice_wav_base64")
-
-        if encoded_voice:
-            if not isinstance(encoded_voice, str):
-                raise ValidationError(
-                    "The voice sample must be Base64 text."
-                )
-
-            try:
-                voice_bytes = base64.b64decode(
-                    encoded_voice,
-                    validate=True,
-                )
-            except (binascii.Error, ValueError) as exc:
-                raise ValidationError(
-                    "Invalid base64 voice sample."
-                ) from exc
-
-            if len(voice_bytes) > settings.max_voice_wav_bytes:
-                raise ValidationError(
-                    "Voice sample is too large."
-                )
+        voice = validate_voice(init.get("voice"))
 
         sentences = split_sentences(text)
 
@@ -293,107 +201,60 @@ async def tts_ws(ws: WebSocket):
                 "No text provided."
             )
 
+        engine = engine_from(ws)
         all_pcm = bytearray()
-        first_format: tuple[int, int, int] | None = None
         word_cursor = 0
 
-        async with httpx.AsyncClient(timeout=None) as client:
-            upstream = PocketTTSClient(
-                settings.pocket_tts_url,
-                client,
+        if not await send_json(
+            ws,
+            {
+                "type": "format",
+                "sampleRate": SAMPLE_RATE,
+                "channels": CHANNELS,
+                "bitsPerSample": BITS_PER_SAMPLE,
+            },
+        ):
+            return
+
+        for index, sentence in enumerate(sentences):
+            pcm = await engine.synthesize(
+                sentence,
+                voice,
             )
 
-            for index, sentence in enumerate(sentences):
-                wav_bytes = await upstream.synthesize(
-                    text=sentence,
-                    voice_url=voice_url,
-                    voice_wav=voice_bytes,
-                    voice_name=voice_wav_name,
+            bytes_per_frame = CHANNELS * BITS_PER_SAMPLE // 8
+            duration = len(pcm) / bytes_per_frame / SAMPLE_RATE
+            word_count = len(sentence.split())
+
+            if not await send_json(
+                ws,
+                {
+                    "type": "sentence",
+                    "index": index,
+                    "text": sentence,
+                    "wordStart": word_cursor,
+                    "wordCount": word_count,
+                    "duration": duration,
+                },
+            ):
+                return
+
+            word_cursor += word_count
+
+            try:
+                await ws.send_bytes(pcm)
+            except (
+                RuntimeError,
+                WebSocketDisconnect,
+            ):
+                log.info(
+                    "WebSocket client disconnected "
+                    "while receiving sentence %d",
+                    index,
                 )
+                return
 
-                wav = parse_wav(wav_bytes)
-
-                current_format = (
-                    wav.sample_rate,
-                    wav.channels,
-                    wav.bits_per_sample,
-                )
-
-                if first_format is None:
-                    first_format = current_format
-
-                    sent = await send_json(
-                        ws,
-                        {
-                            "type": "format",
-                            "sampleRate": wav.sample_rate,
-                            "channels": wav.channels,
-                            "bitsPerSample": wav.bits_per_sample,
-                        },
-                    )
-
-                    if not sent:
-                        return
-
-                elif current_format != first_format:
-                    raise ValidationError(
-                        "pocket-tts changed audio format "
-                        "between sentences."
-                    )
-
-                bytes_per_sample = (
-                    wav.bits_per_sample + 7
-                ) // 8
-
-                bytes_per_frame = (
-                    wav.channels * bytes_per_sample
-                )
-
-                if bytes_per_frame <= 0:
-                    raise ValidationError(
-                        "pocket-tts returned an invalid "
-                        "audio frame size."
-                    )
-
-                duration = (
-                    len(wav.pcm)
-                    / bytes_per_frame
-                    / wav.sample_rate
-                )
-
-                word_count = len(sentence.split())
-
-                sent = await send_json(
-                    ws,
-                    {
-                        "type": "sentence",
-                        "index": index,
-                        "text": sentence,
-                        "wordStart": word_cursor,
-                        "wordCount": word_count,
-                        "duration": duration,
-                    },
-                )
-
-                if not sent:
-                    return
-
-                word_cursor += word_count
-
-                try:
-                    await ws.send_bytes(wav.pcm)
-                except (
-                    RuntimeError,
-                    WebSocketDisconnect,
-                ):
-                    log.info(
-                        "WebSocket client disconnected "
-                        "while receiving sentence %d",
-                        index,
-                    )
-                    return
-
-                all_pcm.extend(wav.pcm)
+            all_pcm.extend(pcm)
 
         if not await send_json(
             ws,
@@ -412,85 +273,36 @@ async def tts_ws(ws: WebSocket):
                 },
             )
 
-        elif first_format is None:
-            # Defensive guard. This should not normally be reachable because
-            # at least one sentence must be synthesized before this point.
-            log.error(
-                "Cannot run forced alignment because the "
-                "audio format was not initialized"
-            )
-
-            await send_json(
-                ws,
-                {
-                    "type": "alignment_error",
-                    "message": (
-                        "Audio format was not initialized."
-                    ),
-                },
-            )
-
         else:
-            (
-                sample_rate,
-                channels,
-                bits_per_sample,
-            ) = first_format
+            try:
+                words = await run_alignment(
+                    bytes(all_pcm),
+                    SAMPLE_RATE,
+                    CHANNELS,
+                    text,
+                    settings.alignment_timeout_seconds,
+                )
 
-            if bits_per_sample != 16:
-                log.warning(
-                    "Skipping forced alignment for "
-                    "unsupported PCM sample width: "
-                    "sample_rate=%d channels=%d "
-                    "bits_per_sample=%d",
-                    sample_rate,
-                    channels,
-                    bits_per_sample,
+                await send_json(
+                    ws,
+                    {
+                        "type": "alignment",
+                        "words": words,
+                    },
+                )
+
+            except Exception as exc:
+                log.exception(
+                    "Forced alignment worker failed"
                 )
 
                 await send_json(
                     ws,
                     {
                         "type": "alignment_error",
-                        "message": (
-                            "Forced alignment currently "
-                            "supports 16-bit PCM audio only. "
-                            f"Pocket TTS returned "
-                            f"{bits_per_sample}-bit PCM."
-                        ),
+                        "message": str(exc),
                     },
                 )
-
-            else:
-                try:
-                    words = await run_alignment(
-                        bytes(all_pcm),
-                        sample_rate,
-                        channels,
-                        text,
-                        settings.alignment_timeout_seconds,
-                    )
-
-                    await send_json(
-                        ws,
-                        {
-                            "type": "alignment",
-                            "words": words,
-                        },
-                    )
-
-                except Exception as exc:
-                    log.exception(
-                        "Forced alignment worker failed"
-                    )
-
-                    await send_json(
-                        ws,
-                        {
-                            "type": "alignment_error",
-                            "message": str(exc),
-                        },
-                    )
 
         await send_json(
             ws,

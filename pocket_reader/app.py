@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -9,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import router
 from .config import Settings
+from .engine import WoofEngine
 
 
 def configure_logging() -> None:
@@ -35,7 +37,7 @@ def configure_logging() -> None:
 
     # Uvicorn may configure the root logger before importing the application.
     # Setting the package logger explicitly ensures LOG_LEVEL also applies to
-    # pocket_reader.audio, pocket_reader.api, and related modules.
+    # pocket_reader.engine, pocket_reader.api, and related modules.
     logging.getLogger("pocket_reader").setLevel(
         log_level
     )
@@ -48,11 +50,20 @@ def create_app(
 
     settings = settings or Settings.from_env()
 
+    engine = WoofEngine(settings.woof_model_dir)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        yield
+        engine.close()
+
     app = FastAPI(
-        title="Pocket Reader"
+        title="Pocket Reader",
+        lifespan=lifespan,
     )
 
     app.state.settings = settings
+    app.state.engine = engine
 
     app.include_router(
         router,
