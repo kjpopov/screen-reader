@@ -30,6 +30,14 @@ precise.
 
 ```bash
 cd screen-reader
+
+# Create and activate a virtual environment (Python 3.12 recommended; 3.13 works)
+python3.12 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
+# Upgrade pip first, before installing the requirements
+python -m pip install --upgrade pip
+
 pip install -r requirements.txt
 pip install huggingface_hub   # provides the `hf` CLI
 
