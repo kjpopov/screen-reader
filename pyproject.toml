@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "screen-reader"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "numpy",
+    "python-multipart",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "httpx2",
+]
+
+alignment = [
+    "torch",
+    "torchaudio",
+]
+
+[tool.setuptools.package-data]
+screen_reader = ["static/*"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["screen_reader*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

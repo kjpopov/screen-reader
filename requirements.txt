@@ -1,4 +1,16 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
-httpx>=0.27
 python-multipart>=0.0.9
+websockets>=12.0
+numpy>=1.24
+
+# Forced alignment (word-level sync). Optional but required for precise
+# highlighting: without these installed, the app still works and falls
+# back to sentence-duration-based estimated pacing.
+# torchaudio originally planned to remove forced_align/merge_tokens in
+# 2.9 (migrating decode/encode to TorchCodec), but reversed course after
+# user feedback and preserved them — see
+# https://github.com/pytorch/audio/issues/3902. They may still emit a
+# harmless deprecation warning; no version pin needed.
+torch>=2.5
+torchaudio>=2.5
