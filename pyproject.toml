@@ -8,7 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi",
-    "uvicorn",
+    "uvicorn[standard]",
     "numpy",
     "python-multipart",
 ]
@@ -23,6 +23,9 @@ alignment = [
     "torch",
     "torchaudio",
 ]
+
+[tool.setuptools.package-data]
+screen_reader = ["static/*"]
 
 [tool.setuptools.packages.find]
 where = ["."]

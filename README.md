@@ -31,6 +31,7 @@ precise.
 ```bash
 cd screen-reader
 pip install -r requirements.txt
+pip install huggingface_hub   # provides the `hf` CLI
 
 # Download the model (~41 MB, both voices) next to the app
 hf download ConwayResearch/Underdog-Woof --local-dir underdog-woof
@@ -47,6 +48,10 @@ elsewhere, point the app at it:
 WOOF_MODEL_DIR=~/models/underdog-woof uvicorn server:app --port 7860
 ```
 
+Other settings (environment variables): `MAX_TEXT_CHARS` (default 20000),
+`MAX_CONCURRENT_REQUESTS` (default 4; extra requests get HTTP 429 / a WebSocket
+error), `QUEUE_TIMEOUT_SECONDS` (default 120), and the alignment settings below.
+
 Voices are `juno` (default, faster) and `mira` (more accurate, slower). Each is
 loaded on first use. Voice cloning is not supported by Woof, so the app offers
 only these two voices.
@@ -57,12 +62,14 @@ Underdog Woof is free for **non-commercial** use with credit; commercial use
 needs a license from Underdog (license@conway.tech). You may not use its audio to
 train other speech models. See the
 [model license](https://huggingface.co/ConwayResearch/Underdog-Woof/blob/main/LICENSE).
-The UI shows "Voice by Underdog Woof" as the license requires.
+The UI shows "Voice by Underdog Woof" linked to underdog.ai, as the license requires.
 
 ### About the forced-alignment dependency
 
 `torch` + `torchaudio` are in `requirements.txt` for the precise-sync tier.
-They're optional in practice — the app runs fine without them, just with
+Alignment is **off by default**: install the packages and start the server with
+`ALIGNMENT_ENABLED=1` to use it (`ALIGNMENT_TIMEOUT_SECONDS`, default 180, bounds a
+job; on timeout the worker process is terminated). They're optional in practice — the app runs fine without them, just with
 sentence-level pacing instead of word-perfect sync. Things worth knowing:
 
 - **First run downloads ~1.2GB** (the `MMS_FA` model), cached by torch
