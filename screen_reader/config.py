@@ -4,6 +4,15 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+def _default_model_dir() -> Path:
+    # Prefer a checkout-local model directory; fall back to the working
+    # directory so installed (non-editable) copies still have a sensible default.
+    checkout = PACKAGE_DIR.parent / "underdog-woof"
+    return checkout if checkout.is_dir() else Path.cwd() / "underdog-woof"
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -13,17 +22,20 @@ class Settings:
     max_text_chars: int
     alignment_enabled: bool
     alignment_timeout_seconds: float
+    max_concurrent_requests: int = 4
+    queue_timeout_seconds: float = 120.0
 
     @classmethod
     def from_env(cls) -> "Settings":
-        base_dir = Path(__file__).resolve().parent.parent
         return cls(
-            base_dir=base_dir,
-            static_dir=base_dir / "static",
-            woof_model_dir=Path(os.getenv("WOOF_MODEL_DIR", str(base_dir / "underdog-woof"))).expanduser(),
+            base_dir=PACKAGE_DIR.parent,
+            static_dir=PACKAGE_DIR / "static",
+            woof_model_dir=Path(os.getenv("WOOF_MODEL_DIR", str(_default_model_dir()))).expanduser(),
             max_text_chars=int(os.getenv("MAX_TEXT_CHARS", "20000")),
             # Disabled by default because the MMS_FA model is large. When enabled,
             # it is loaded in a child process so an OOM/SIGKILL cannot kill uvicorn.
             alignment_enabled=os.getenv("ALIGNMENT_ENABLED", "0").lower() in {"1", "true", "yes"},
             alignment_timeout_seconds=float(os.getenv("ALIGNMENT_TIMEOUT_SECONDS", "180")),
+            max_concurrent_requests=int(os.getenv("MAX_CONCURRENT_REQUESTS", "4")),
+            queue_timeout_seconds=float(os.getenv("QUEUE_TIMEOUT_SECONDS", "120")),
         )

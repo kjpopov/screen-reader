@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .alignment import AlignmentRunner
 from .api import router
 from .config import Settings
 from .engine import WoofEngine
@@ -50,12 +51,20 @@ def create_app(
 
     settings = settings or Settings.from_env()
 
-    engine = WoofEngine(settings.woof_model_dir)
+    engine = WoofEngine(
+        settings.woof_model_dir,
+        max_requests=settings.max_concurrent_requests,
+        queue_timeout=settings.queue_timeout_seconds,
+    )
+    aligner = AlignmentRunner()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        yield
-        engine.close()
+        try:
+            yield
+        finally:
+            aligner.close()
+            engine.close()
 
     app = FastAPI(
         title="Screen Reader",
@@ -64,6 +73,7 @@ def create_app(
 
     app.state.settings = settings
     app.state.engine = engine
+    app.state.aligner = aligner
 
     app.include_router(
         router,

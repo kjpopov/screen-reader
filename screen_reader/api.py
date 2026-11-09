@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from starlette.websockets import WebSocketState
 
-from .alignment import run_alignment
+from .alignment import AlignmentRunner
 from .config import Settings
 from .engine import (
     BITS_PER_SAMPLE,
@@ -18,7 +20,9 @@ from .engine import (
     pcm16_to_wav,
 )
 from .errors import (
+    AlignmentFailed,
     ModelUnavailable,
+    Overloaded,
     ScreenReaderError,
     ValidationError,
 )
@@ -36,6 +40,45 @@ def settings_from(scope: Request | WebSocket) -> Settings:
 
 def engine_from(scope: Request | WebSocket) -> WoofEngine:
     return scope.app.state.engine
+
+
+def aligner_from(scope: Request | WebSocket) -> AlignmentRunner:
+    return scope.app.state.aligner
+
+
+class ClientDisconnected(Exception):
+    pass
+
+
+async def run_unless_disconnected(
+    work: Awaitable,
+    disconnected: Callable[[], Awaitable[None]],
+):
+    """Await `work`, cancelling it (and any queued executor job) if the client goes away first."""
+    work_task = asyncio.ensure_future(work)
+    watch_task = asyncio.ensure_future(disconnected())
+    try:
+        await asyncio.wait({work_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
+        if work_task.done():
+            return work_task.result()
+        raise ClientDisconnected
+    finally:
+        for task in (work_task, watch_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work_task, watch_task, return_exceptions=True)
+
+
+async def wait_for_ws_disconnect(ws: WebSocket) -> None:
+    while True:
+        message = await ws.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+
+
+async def wait_for_http_disconnect(request: Request) -> None:
+    while not await request.is_disconnected():
+        await asyncio.sleep(0.25)
 
 
 def validate_voice(value: object) -> str:
@@ -107,18 +150,26 @@ async def tts(request: Request):
         voice = validate_voice(form.get("voice"))
 
         pcm = bytearray()
+        engine = engine_from(request)
 
-        for sentence in split_sentences(text):
-            pcm.extend(
-                await engine_from(request).synthesize(
-                    sentence,
-                    voice,
+        with engine.admit():
+            for sentence in split_sentences(text):
+                pcm.extend(
+                    await run_unless_disconnected(
+                        engine.synthesize(sentence, voice),
+                        lambda: wait_for_http_disconnect(request),
+                    )
                 )
-            )
+
+    except ClientDisconnected:
+        log.info("HTTP client disconnected during synthesis")
+        return Response(status_code=499)
 
     except ScreenReaderError as exc:
         if isinstance(exc, ValidationError):
             status_code = 400
+        elif isinstance(exc, Overloaded):
+            status_code = 429
         elif isinstance(exc, ModelUnavailable):
             status_code = 503
         else:
@@ -161,11 +212,24 @@ async def tts(request: Request):
     )
 
 
+async def _send_bytes(ws: WebSocket, data: bytes) -> bool:
+    if ws.client_state != WebSocketState.CONNECTED:
+        return False
+    try:
+        await ws.send_bytes(data)
+        return True
+    except (RuntimeError, WebSocketDisconnect):
+        return False
+
+
 @router.websocket("/tts/ws")
 async def tts_ws(ws: WebSocket):
     await ws.accept()
 
     settings = settings_from(ws)
+
+    async def disconnected() -> None:
+        await wait_for_ws_disconnect(ws)
 
     try:
         try:
@@ -205,56 +269,52 @@ async def tts_ws(ws: WebSocket):
         all_pcm = bytearray()
         word_cursor = 0
 
-        if not await send_json(
-            ws,
-            {
-                "type": "format",
-                "sampleRate": SAMPLE_RATE,
-                "channels": CHANNELS,
-                "bitsPerSample": BITS_PER_SAMPLE,
-            },
-        ):
-            return
-
-        for index, sentence in enumerate(sentences):
-            pcm = await engine.synthesize(
-                sentence,
-                voice,
-            )
-
-            bytes_per_frame = CHANNELS * BITS_PER_SAMPLE // 8
-            duration = len(pcm) / bytes_per_frame / SAMPLE_RATE
-            word_count = len(sentence.split())
-
+        with engine.admit():
             if not await send_json(
                 ws,
                 {
-                    "type": "sentence",
-                    "index": index,
-                    "text": sentence,
-                    "wordStart": word_cursor,
-                    "wordCount": word_count,
-                    "duration": duration,
+                    "type": "format",
+                    "sampleRate": SAMPLE_RATE,
+                    "channels": CHANNELS,
+                    "bitsPerSample": BITS_PER_SAMPLE,
                 },
             ):
                 return
 
-            word_cursor += word_count
-
-            try:
-                await ws.send_bytes(pcm)
-            except (
-                RuntimeError,
-                WebSocketDisconnect,
-            ):
-                log.info(
-                    "WebSocket client disconnected "
-                    "while receiving sentence %d",
-                    index,
+            for index, sentence in enumerate(sentences):
+                pcm = await run_unless_disconnected(
+                    engine.synthesize(sentence, voice),
+                    disconnected,
                 )
-                return
 
-            all_pcm.extend(pcm)
+                bytes_per_frame = CHANNELS * BITS_PER_SAMPLE // 8
+                duration = len(pcm) / bytes_per_frame / SAMPLE_RATE
+                word_count = len(sentence.split())
+
+                if not await send_json(
+                    ws,
+                    {
+                        "type": "sentence",
+                        "index": index,
+                        "text": sentence,
+                        "wordStart": word_cursor,
+                        "wordCount": word_count,
+                        "duration": duration,
+                    },
+                ):
+                    return
+
+                word_cursor += word_count
+
+                if not await _send_bytes(ws, pcm):
+                    log.info(
+                        "WebSocket client disconnected "
+                        "while receiving sentence %d",
+                        index,
+                    )
+                    return
+
+                all_pcm.extend(pcm)
 
         if not await send_json(
             ws,
@@ -267,20 +327,21 @@ async def tts_ws(ws: WebSocket):
                 ws,
                 {
                     "type": "alignment_error",
-                    "message": (
-                        "Forced alignment is disabled."
-                    ),
+                    "message": "Forced alignment is disabled.",
                 },
             )
 
         else:
             try:
-                words = await run_alignment(
-                    bytes(all_pcm),
-                    SAMPLE_RATE,
-                    CHANNELS,
-                    text,
-                    settings.alignment_timeout_seconds,
+                words = await run_unless_disconnected(
+                    aligner_from(ws).run(
+                        bytes(all_pcm),
+                        SAMPLE_RATE,
+                        CHANNELS,
+                        text,
+                        settings.alignment_timeout_seconds,
+                    ),
+                    disconnected,
                 )
 
                 await send_json(
@@ -291,11 +352,10 @@ async def tts_ws(ws: WebSocket):
                     },
                 )
 
-            except Exception as exc:
-                log.exception(
-                    "Forced alignment worker failed"
-                )
+            except ClientDisconnected:
+                raise
 
+            except AlignmentFailed as exc:
                 await send_json(
                     ws,
                     {
@@ -304,12 +364,23 @@ async def tts_ws(ws: WebSocket):
                     },
                 )
 
+            except Exception:
+                log.exception("Forced alignment failed")
+
+                await send_json(
+                    ws,
+                    {
+                        "type": "alignment_error",
+                        "message": "Forced alignment failed.",
+                    },
+                )
+
         await send_json(
             ws,
             {"type": "done"},
         )
 
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, ClientDisconnected):
         log.info(
             "WebSocket client disconnected"
         )

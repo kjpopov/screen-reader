@@ -3,9 +3,11 @@ from dataclasses import replace
 from io import BytesIO
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from screen_reader.app import create_app
+from screen_reader.config import Settings
 from screen_reader.errors import ModelUnavailable
 
 PCM = b"\x00\x00\x01\x00"
@@ -117,7 +119,7 @@ def test_enabled_alignment_runs_on_full_audio(settings, monkeypatch):
     app, _ = make_app(enabled, monkeypatch)
     words = [{"word": "Hello.", "wordIndex": 0, "start": 0.0, "end": 0.2}]
     alignment = AsyncMock(return_value=words)
-    monkeypatch.setattr("screen_reader.api.run_alignment", alignment)
+    monkeypatch.setattr("screen_reader.alignment.AlignmentRunner.run", alignment)
 
     with TestClient(app) as client:
         with client.websocket_connect("/api/tts/ws") as ws:
@@ -135,7 +137,7 @@ def test_enabled_alignment_runs_on_full_audio(settings, monkeypatch):
 def test_alignment_failure_is_reported(settings, monkeypatch):
     enabled = replace(settings, alignment_enabled=True)
     app, _ = make_app(enabled, monkeypatch)
-    monkeypatch.setattr("screen_reader.api.run_alignment", AsyncMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr("screen_reader.alignment.AlignmentRunner.run", AsyncMock(side_effect=RuntimeError("boom")))
 
     with TestClient(app) as client:
         with client.websocket_connect("/api/tts/ws") as ws:
@@ -144,7 +146,7 @@ def test_alignment_failure_is_reported(settings, monkeypatch):
                 ws.receive_json()
             ws.receive_bytes()
             ws.receive_json()
-            assert ws.receive_json() == {"type": "alignment_error", "message": "boom"}
+            assert ws.receive_json() == {"type": "alignment_error", "message": "Forced alignment failed."}
             assert ws.receive_json() == {"type": "done"}
 
 
@@ -172,3 +174,102 @@ def test_http_tts_validation_and_unavailable_status(settings, monkeypatch):
 
     assert response.status_code == 503
     assert response.json() == {"error": "weights missing"}
+
+
+def test_overloaded_http_returns_429(settings, monkeypatch):
+    app, _ = make_app(settings, monkeypatch)
+    app.state.engine.max_requests = 0
+
+    with TestClient(app) as client:
+        response = client.post("/api/tts", data={"text": "hi"})
+
+    assert response.status_code == 429
+
+
+def test_overloaded_websocket_reports_error(settings, monkeypatch):
+    app, _ = make_app(settings, monkeypatch)
+    app.state.engine.max_requests = 0
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/api/tts/ws") as ws:
+            ws.send_json({"text": "hi"})
+            message = ws.receive_json()
+
+    assert message["type"] == "error"
+
+
+def test_long_unpunctuated_text_is_split(settings, monkeypatch):
+    big = replace(settings, max_text_chars=5000)
+    app, synthesize = make_app(big, monkeypatch)
+
+    with TestClient(app) as client:
+        response = client.post("/api/tts", data={"text": "hello " * 250})
+
+    assert response.status_code == 200
+    assert synthesize.await_count > 1
+    assert all(len(call.args[0]) <= 300 for call in synthesize.await_args_list)
+
+
+def test_internal_errors_are_not_leaked(settings, monkeypatch, tmp_path):
+    # Real engine, no weights on disk: the public message must not reveal paths.
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/api/tts", data={"text": "hi"})
+        with client.websocket_connect("/api/tts/ws") as ws:
+            ws.send_json({"text": "hi"})
+            ws.receive_json()
+            message = ws.receive_json()
+
+    assert response.status_code == 503
+    for text in (response.text, str(message)):
+        assert str(tmp_path) not in text
+        assert "hf download" not in text
+
+
+def test_disconnect_cancels_queued_synthesis(settings, monkeypatch):
+    import asyncio
+    import threading
+
+    from screen_reader.api import ClientDisconnected, run_unless_disconnected
+    from screen_reader.engine import WoofEngine
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow(self, text, voice, deadline):
+        calls.append(text)
+        started.set()
+        release.wait(5)
+        return PCM
+
+    monkeypatch.setattr(WoofEngine, "_synthesize", slow)
+    engine = WoofEngine(settings.woof_model_dir)
+
+    async def scenario():
+        running = asyncio.ensure_future(engine.synthesize("first", "juno"))
+        await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
+
+        gone = asyncio.Event()
+
+        async def disconnected():
+            await gone.wait()
+
+        queued = asyncio.ensure_future(
+            run_unless_disconnected(engine.synthesize("second", "juno"), disconnected)
+        )
+        await asyncio.sleep(0.05)
+        gone.set()
+        with pytest.raises(ClientDisconnected):
+            await queued
+        release.set()
+        await running
+
+    asyncio.run(scenario())
+    engine.close()
+    assert calls == ["first"]
+
+
+def test_index_is_served_from_package(settings):
+    with TestClient(create_app(Settings.from_env())) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/static/app.js").status_code == 200

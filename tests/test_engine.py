@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from screen_reader.engine import WoofEngine, float_to_pcm16, pcm16_to_wav
-from screen_reader.errors import ModelUnavailable, ValidationError
+from screen_reader.errors import ModelUnavailable, Overloaded, ValidationError
 
 
 def test_float_to_pcm16_clips_and_rounds():
@@ -23,7 +23,7 @@ def test_pcm16_to_wav_roundtrip():
 
 def test_missing_weights_is_model_unavailable(tmp_path):
     engine = WoofEngine(tmp_path)
-    with pytest.raises(ModelUnavailable, match="hf download"):
+    with pytest.raises(ModelUnavailable, match="Speech model unavailable"):
         asyncio.run(engine.synthesize("hello"))
     engine.close()
 
@@ -35,23 +35,68 @@ def test_unknown_voice_rejected(tmp_path):
     engine.close()
 
 
-def test_synthesize_uses_cached_voice_model(tmp_path, monkeypatch):
-    engine = WoofEngine(tmp_path)
-    loads = []
+def _install_fake_woof(tmp_path, monkeypatch, constructed):
+    import sys
+    import types
 
-    class Fake:
+    (tmp_path / "woof_int8.npz").write_bytes(b"x")
+
+    class Woof:
+        norm = None
+
+        def __init__(self, weights, voice):
+            constructed.append(voice)
+
         def __call__(self, text):
             return np.array([0.5], dtype=np.float32)
 
-    def fake_load(voice):
-        loads.append(voice)
-        return Fake()
+    module = types.ModuleType("underdog_woof")
+    module.Woof = Woof
+    monkeypatch.setitem(sys.modules, "underdog_woof", module)
+    monkeypatch.delitem(sys.modules, "underdog_woof.textsplit", raising=False)
 
-    monkeypatch.setattr(engine, "_load", fake_load)
+
+def test_synthesize_uses_cached_voice_model(tmp_path, monkeypatch):
+    constructed = []
+    _install_fake_woof(tmp_path, monkeypatch, constructed)
+    engine = WoofEngine(tmp_path)
 
     async def scenario():
-        return [await engine.synthesize("a", "mira"), await engine.synthesize("b", "mira")]
+        return await asyncio.gather(
+            engine.synthesize("a", "mira"),
+            engine.synthesize("b", "mira"),
+            engine.synthesize("c", "juno"),
+            engine.synthesize("d", "juno"),
+        )
 
-    first, second = asyncio.run(scenario())
-    assert first == second == (np.array([0.5]) * 32767).round().astype("<i2").tobytes()
+    results = asyncio.run(scenario())
+    assert results[0] == results[1] == (np.array([0.5]) * 32767).round().astype("<i2").tobytes()
+    assert sorted(constructed) == ["juno", "mira"]
     engine.close()
+
+
+def test_admit_rejects_when_full(tmp_path):
+    engine = WoofEngine(tmp_path, max_requests=1)
+    with engine.admit():
+        with pytest.raises(Overloaded):
+            with engine.admit():
+                pass
+    with engine.admit():
+        pass
+
+
+def test_long_unpunctuated_input_is_rewrapped(tmp_path, monkeypatch):
+    class Model:
+        norm = None
+
+        def __init__(self):
+            self.calls = []
+
+        def __call__(self, text):
+            self.calls.append(text)
+            return np.zeros(10, dtype=np.float32)
+
+    inputs = WoofEngine._model_inputs(Model(), "hello " * 250)
+    assert len(inputs) > 1
+    assert all(len(chunk) <= 200 for chunk in inputs)
+    assert WoofEngine._model_inputs(Model(), "Short text.") == ["Short text."]

@@ -59,3 +59,20 @@ def align(pcm: bytes, sample_rate: int, channels: int, text: str) -> list[dict]:
                            "start": round(word_spans[0].start * ratio, 3),
                            "end": round(word_spans[-1].end * ratio, 3)})
     return result
+
+
+def worker_main(conn) -> None:
+    """Child-process loop: receive jobs over `conn`, send back ("ok", words) or ("error", text)."""
+    while True:
+        try:
+            job = conn.recv()
+        except (EOFError, OSError):
+            return
+        try:
+            result = ("ok", align(*job))
+        except Exception as exc:
+            result = ("error", repr(exc))
+        try:
+            conn.send(result)
+        except (BrokenPipeError, OSError):
+            return
