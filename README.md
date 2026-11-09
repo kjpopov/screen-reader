@@ -1,4 +1,4 @@
-# Pocket Reader
+# Screen Reader
 
 A screen reader front end for [Underdog Woof](https://huggingface.co/ConwayResearch/Underdog-Woof),
 a small English TTS model that runs on CPU with numpy only.
@@ -29,7 +29,7 @@ precise.
 ## Setup
 
 ```bash
-cd pocket-reader
+cd screen-reader
 pip install -r requirements.txt
 
 # Download the model (~41 MB, both voices) next to the app

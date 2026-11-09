@@ -1,4 +1,4 @@
-# Pocket Reader refactor
+# Screen Reader refactor
 
 Run with `uvicorn server:app --port 7860 --reload`.
 

@@ -1,4 +1,4 @@
-from pocket_reader.text import split_sentences
+from screen_reader.text import split_sentences
 
 
 def test_split_sentences():

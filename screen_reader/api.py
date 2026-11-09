@@ -19,7 +19,7 @@ from .engine import (
 )
 from .errors import (
     ModelUnavailable,
-    PocketReaderError,
+    ScreenReaderError,
     ValidationError,
 )
 from .text import split_sentences
@@ -116,7 +116,7 @@ async def tts(request: Request):
                 )
             )
 
-    except PocketReaderError as exc:
+    except ScreenReaderError as exc:
         if isinstance(exc, ValidationError):
             status_code = 400
         elif isinstance(exc, ModelUnavailable):
@@ -314,7 +314,7 @@ async def tts_ws(ws: WebSocket):
             "WebSocket client disconnected"
         )
 
-    except PocketReaderError as exc:
+    except ScreenReaderError as exc:
         log.warning(
             "WebSocket request failed: %s",
             exc,

@@ -5,15 +5,15 @@ from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
-from pocket_reader.app import create_app
-from pocket_reader.errors import ModelUnavailable
+from screen_reader.app import create_app
+from screen_reader.errors import ModelUnavailable
 
 PCM = b"\x00\x00\x01\x00"
 
 
 def make_app(settings, monkeypatch, *, pcm=PCM, error=None):
     synthesize = AsyncMock(return_value=pcm, side_effect=error)
-    monkeypatch.setattr("pocket_reader.engine.WoofEngine.synthesize", synthesize)
+    monkeypatch.setattr("screen_reader.engine.WoofEngine.synthesize", synthesize)
     return create_app(settings), synthesize
 
 
@@ -117,7 +117,7 @@ def test_enabled_alignment_runs_on_full_audio(settings, monkeypatch):
     app, _ = make_app(enabled, monkeypatch)
     words = [{"word": "Hello.", "wordIndex": 0, "start": 0.0, "end": 0.2}]
     alignment = AsyncMock(return_value=words)
-    monkeypatch.setattr("pocket_reader.api.run_alignment", alignment)
+    monkeypatch.setattr("screen_reader.api.run_alignment", alignment)
 
     with TestClient(app) as client:
         with client.websocket_connect("/api/tts/ws") as ws:
@@ -135,7 +135,7 @@ def test_enabled_alignment_runs_on_full_audio(settings, monkeypatch):
 def test_alignment_failure_is_reported(settings, monkeypatch):
     enabled = replace(settings, alignment_enabled=True)
     app, _ = make_app(enabled, monkeypatch)
-    monkeypatch.setattr("pocket_reader.api.run_alignment", AsyncMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr("screen_reader.api.run_alignment", AsyncMock(side_effect=RuntimeError("boom")))
 
     with TestClient(app) as client:
         with client.websocket_connect("/api/tts/ws") as ws:

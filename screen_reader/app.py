@@ -37,8 +37,8 @@ def configure_logging() -> None:
 
     # Uvicorn may configure the root logger before importing the application.
     # Setting the package logger explicitly ensures LOG_LEVEL also applies to
-    # pocket_reader.engine, pocket_reader.api, and related modules.
-    logging.getLogger("pocket_reader").setLevel(
+    # screen_reader.engine, screen_reader.api, and related modules.
+    logging.getLogger("screen_reader").setLevel(
         log_level
     )
 
@@ -58,7 +58,7 @@ def create_app(
         engine.close()
 
     app = FastAPI(
-        title="Pocket Reader",
+        title="Screen Reader",
         lifespan=lifespan,
     )
 

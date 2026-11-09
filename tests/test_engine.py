@@ -5,8 +5,8 @@ import wave
 import numpy as np
 import pytest
 
-from pocket_reader.engine import WoofEngine, float_to_pcm16, pcm16_to_wav
-from pocket_reader.errors import ModelUnavailable, ValidationError
+from screen_reader.engine import WoofEngine, float_to_pcm16, pcm16_to_wav
+from screen_reader.errors import ModelUnavailable, ValidationError
 
 
 def test_float_to_pcm16_clips_and_rounds():

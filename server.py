@@ -1,4 +1,4 @@
-from pocket_reader.app import app
+from screen_reader.app import app
 
 if __name__ == "__main__":
     import uvicorn

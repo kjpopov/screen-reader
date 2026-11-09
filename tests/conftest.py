@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from pocket_reader.config import Settings
+from screen_reader.config import Settings
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 "use strict";
 
-/* Pocket Reader frontend for /api/tts/ws.
+/* Screen Reader frontend for /api/tts/ws.
  * Binary WebSocket messages are raw interleaved PCM, not WAV files.
  */
 
