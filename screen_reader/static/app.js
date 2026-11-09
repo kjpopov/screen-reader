@@ -242,8 +242,7 @@ function startLiveHighlight() {
   stopLiveHighlight();
   const tick = () => {
     if (!player || player.stopped || player.playbackStartTime === null) return;
-    const elapsed = Math.max(0, player.audioContext.currentTime - player.playbackStartTime);
-    const index = wordIndexForElapsed(Math.min(elapsed, player.audioSecondsScheduled));
+    const index = wordIndexForElapsed(player.playedAudioSeconds());
     if (index !== null && wordSpans.length) highlightWord(Math.min(index, wordSpans.length - 1));
     estimateRafId = requestAnimationFrame(tick);
   };
@@ -266,6 +265,7 @@ class StreamingPlayer {
     this.nextStartTime = 0;
     this.playbackStartTime = null;
     this.audioSecondsScheduled = 0;
+    this.segments = [];
     this.activeSources = new Set();
     this.streamEnded = false;
     this.completed = false;
@@ -328,6 +328,18 @@ class StreamingPlayer {
     }
   }
 
+  // Seconds of audio actually played so far; holds position during buffering gaps.
+  playedAudioSeconds() {
+    const now = this.audioContext.currentTime;
+    let played = 0;
+    for (const segment of this.segments) {
+      if (now >= segment.end) played = segment.offset + (segment.end - segment.start);
+      else if (now >= segment.start) return segment.offset + (now - segment.start);
+      else break;
+    }
+    return played;
+  }
+
   schedule(bytes) {
     const frameSize = this.channels * 2;
     const frames = bytes.length / frameSize;
@@ -350,6 +362,7 @@ class StreamingPlayer {
     const startTime = Math.max(this.audioContext.currentTime + 0.04, this.nextStartTime);
     if (this.playbackStartTime === null) this.playbackStartTime = startTime;
     this.nextStartTime = startTime + buffer.duration;
+    this.segments.push({start: startTime, end: startTime + buffer.duration, offset: this.audioSecondsScheduled});
     this.audioSecondsScheduled += buffer.duration;
     this.activeSources.add(source);
     source.addEventListener("ended", () => {
@@ -451,6 +464,7 @@ function resetForNewRun() {
 
 form.addEventListener("submit", async event => {
   event.preventDefault();
+  if (generating) return;
   const text = textInput.value.trim();
   if (!text) {
     showError("Paste some text first.");
@@ -573,7 +587,8 @@ async function generate(text) {
   });
 
   socket.addEventListener("close", event => {
-    if (ws === socket) ws = null;
+    if (ws !== socket) return;
+    ws = null;
     console.debug("WebSocket closed", {code: event.code, wasClean: event.wasClean, protocolDone, audioDone});
     // A normal close after done must never stop scheduled Web Audio playback.
     if (cancelled || failed || protocolDone || (audioDone && event.code === 1000)) return;

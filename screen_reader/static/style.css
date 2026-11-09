@@ -114,6 +114,8 @@ button, input, select, textarea { font-family: inherit; }
   letter-spacing: 0.2px;
 }
 .titlebar-right .dim { color: var(--fg-faint); }
+.titlebar-right a { color: var(--fg-dim); text-decoration: underline; }
+.titlebar-right a:hover { color: var(--fg); }
 
 /* ---------------------------------------------------------- */
 /* Workspace: sidebar + reader pane                             */
@@ -311,6 +313,8 @@ input#speed-slider::-moz-range-thumb {
   gap: 8px;
   padding-top: 8px;
 }
+
+[hidden] { display: none !important; }
 
 .btn {
   display: flex;
