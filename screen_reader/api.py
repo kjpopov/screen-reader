@@ -60,9 +60,11 @@ async def run_unless_disconnected(
     watch_task = asyncio.ensure_future(disconnected())
     try:
         await asyncio.wait({work_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
-        if work_task.done():
-            return work_task.result()
-        raise ClientDisconnected
+        # Disconnect can be delivered only once. If both tasks finished,
+        # avoid starting another sentence for a client that has gone away.
+        if watch_task.done():
+            raise ClientDisconnected
+        return work_task.result()
     finally:
         for task in (work_task, watch_task):
             if not task.done():
@@ -78,8 +80,12 @@ async def wait_for_ws_disconnect(ws: WebSocket) -> None:
 
 
 async def wait_for_http_disconnect(request: Request) -> None:
-    while not await request.is_disconnected():
-        await asyncio.sleep(0.25)
+    # The route has consumed the form body. Wait for the ASGI disconnect
+    # directly so cancelling this watcher cannot race is_disconnected's cancel scope.
+    while True:
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            return
 
 
 def validate_voice(value: object) -> str:

@@ -490,8 +490,9 @@ async function generate(text) {
     if (ws !== socket) return;
     ws = null;
     console.debug("WebSocket closed", {code: event.code, wasClean: event.wasClean, protocolDone, audioDone});
-    // A normal close after done must never stop scheduled Web Audio playback.
-    if (cancelled || failed || protocolDone || (audioDone && event.code === 1000)) return;
+    // After audio_done only optional alignment remains. Losing it must not
+    // interrupt scheduled playback or an active replay highlight.
+    if (cancelled || failed || protocolDone || audioDone) return;
     failRun("Connection closed before the server completed the request.");
   });
 }

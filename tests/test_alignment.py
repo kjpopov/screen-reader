@@ -8,9 +8,10 @@ from screen_reader.errors import AlignmentFailed
 
 
 def sleeper(conn):
-    while True:
-        conn.recv()
-        time.sleep(60)
+    conn.recv()
+    conn.send(("ok", []))
+    conn.recv()
+    time.sleep(60)
 
 
 def test_timeout_terminates_worker(monkeypatch):
@@ -20,6 +21,8 @@ def test_timeout_terminates_worker(monkeypatch):
 
     async def scenario():
         for _ in range(2):
+            # Wait for the spawned worker before timing out its second job.
+            assert await runner.run(b"", 24000, 1, "ready", 10) == []
             with pytest.raises(AlignmentFailed, match="timed out"):
                 await runner.run(b"", 24000, 1, "x", 0.3)
             assert runner._process is None
