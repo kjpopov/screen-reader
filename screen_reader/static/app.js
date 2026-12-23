@@ -1,4 +1,4 @@
-"use strict";
+import {WordTimeline} from "./timeline.mjs";
 
 /* Screen Reader frontend for /api/tts/ws.
  * Binary WebSocket messages are raw interleaved PCM, not WAV files.
@@ -19,6 +19,7 @@ const stopBtn = document.getElementById("stop-btn");
 const formError = document.getElementById("form-error");
 const readerEmpty = document.getElementById("reader-empty");
 const readerLines = document.getElementById("reader-lines");
+const readerScroll = document.getElementById("reader-scroll");
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
 const statusStats = document.getElementById("status-stats");
@@ -32,7 +33,7 @@ const finalAudio = document.getElementById("final-audio");
 
 // ---------- State ----------
 let wordSpans = [];
-let activeSpan = null;
+let activeIndex = -1;
 let currentSpeed = 1.0;
 let ws = null;
 let player = null;
@@ -43,12 +44,9 @@ let cancelled = false;
 let protocolDone = false;
 let audioDone = false;
 let failed = false;
-let estimateRafId = null;
+let highlightFrame = null;
 let scrubbing = false;
-let sentenceTimeline = [];
-let cumulativeDuration = 0;
-let alignmentWords = null;
-let alignmentPointer = 0;
+let timeline = new WordTimeline();
 
 // ---------- Init ----------
 async function loadVoices() {
@@ -114,7 +112,8 @@ async function ensureAudioContext() {
 function renderReader(text) {
   readerLines.replaceChildren();
   wordSpans = [];
-  activeSpan = null;
+  activeIndex = -1;
+  readerScroll.scrollTop = 0;
   const paragraphs = text.split(/\n+/).map(value => value.trim()).filter(Boolean);
   paragraphs.forEach((paragraph, index) => {
     const row = document.createElement("div");
@@ -139,22 +138,24 @@ function renderReader(text) {
 }
 
 function highlightWord(index) {
-  if (index < 0 || index >= wordSpans.length) return;
-  const next = wordSpans[index];
-  if (next === activeSpan) return;
-  if (activeSpan) {
-    activeSpan.classList.remove("active");
-    activeSpan.classList.add("read");
+  if (index === activeIndex || index >= wordSpans.length) return;
+  wordSpans[activeIndex]?.classList.remove("active");
+  // Only touch words crossed by the playhead, in either direction.
+  for (let i = Math.max(0, Math.min(activeIndex, index)); i < Math.max(activeIndex, index); i++) {
+    wordSpans[i].classList.toggle("read", i < index);
   }
-  next.classList.remove("read");
+  activeIndex = index;
+  if (index < 0) {
+    readerScroll.scrollTop = 0;
+    return;
+  }
+  const next = wordSpans[index];
   next.classList.add("active");
-  activeSpan = next;
-  next.scrollIntoView({block: "center", behavior: "smooth"});
-}
-
-function clearHighlight() {
-  for (const span of wordSpans) span.classList.remove("active", "read");
-  activeSpan = null;
+  const word = next.getBoundingClientRect();
+  const pane = readerScroll.getBoundingClientRect();
+  if (word.top < pane.top || word.bottom > pane.bottom) {
+    readerScroll.scrollTop += word.top - pane.top - Math.max(0, (pane.height - word.height) / 2);
+  }
 }
 
 // ---------- UI helpers ----------
@@ -181,77 +182,19 @@ function formatTime(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 }
 
-// ---------- Timelines ----------
-function resetTimeline() {
-  sentenceTimeline = [];
-  cumulativeDuration = 0;
-  alignmentWords = null;
-  alignmentPointer = 0;
-}
-
-function addSentenceToTimeline(message) {
-  const words = message.text.split(/\s+/).filter(Boolean);
-  let offset = 0;
-  const entries = words.map(word => {
-    const entry = {charStart: offset};
-    offset += word.length + 1;
-    return entry;
-  });
-  sentenceTimeline.push({
-    wordStart: message.wordStart,
-    duration: message.duration,
-    cumulativeStart: cumulativeDuration,
-    totalChars: Math.max(1, offset - 1),
-    words: entries,
-  });
-  cumulativeDuration += message.duration;
-}
-
-function wordIndexFromSentenceTimeline(elapsed) {
-  if (!sentenceTimeline.length) return null;
-  let segment = sentenceTimeline[sentenceTimeline.length - 1];
-  for (const candidate of sentenceTimeline) {
-    if (elapsed < candidate.cumulativeStart + candidate.duration) {
-      segment = candidate;
-      break;
-    }
-  }
-  const inside = Math.max(0, elapsed - segment.cumulativeStart);
-  const fraction = segment.duration > 0 ? Math.min(1, inside / segment.duration) : 1;
-  const target = fraction * segment.totalChars;
-  let localIndex = 0;
-  for (let index = 0; index < segment.words.length; index++) {
-    if (segment.words[index].charStart <= target) localIndex = index;
-    else break;
-  }
-  return segment.wordStart + localIndex;
-}
-
-function wordIndexFromAlignment(elapsed) {
-  if (!alignmentWords?.length) return null;
-  while (alignmentPointer < alignmentWords.length - 1 && alignmentWords[alignmentPointer + 1].start <= elapsed) alignmentPointer++;
-  while (alignmentPointer > 0 && alignmentWords[alignmentPointer].start > elapsed) alignmentPointer--;
-  return alignmentWords[alignmentPointer].wordIndex;
-}
-
-function wordIndexForElapsed(elapsed) {
-  return wordIndexFromAlignment(elapsed) ?? wordIndexFromSentenceTimeline(elapsed);
-}
-
-function startLiveHighlight() {
-  stopLiveHighlight();
+// ---------- Word tracking ----------
+function startHighlight(clock) {
+  stopHighlight();
   const tick = () => {
-    if (!player || player.stopped || player.playbackStartTime === null) return;
-    const index = wordIndexForElapsed(player.playedAudioSeconds());
-    if (index !== null && wordSpans.length) highlightWord(Math.min(index, wordSpans.length - 1));
-    estimateRafId = requestAnimationFrame(tick);
+    highlightWord(timeline.indexAt(clock()));
+    highlightFrame = requestAnimationFrame(tick);
   };
-  estimateRafId = requestAnimationFrame(tick);
+  tick();
 }
 
-function stopLiveHighlight() {
-  if (estimateRafId !== null) cancelAnimationFrame(estimateRafId);
-  estimateRafId = null;
+function stopHighlight() {
+  if (highlightFrame !== null) cancelAnimationFrame(highlightFrame);
+  highlightFrame = null;
 }
 
 // ---------- Raw PCM player ----------
@@ -261,11 +204,10 @@ class StreamingPlayer {
     this.sampleRate = null;
     this.channels = null;
     this.bitsPerSample = null;
-    this.pending = new Uint8Array(0);
     this.nextStartTime = 0;
-    this.playbackStartTime = null;
     this.audioSecondsScheduled = 0;
     this.segments = [];
+    this.segmentIndex = 0;
     this.activeSources = new Set();
     this.streamEnded = false;
     this.completed = false;
@@ -286,23 +228,19 @@ class StreamingPlayer {
   push(chunk) {
     if (this.stopped) return;
     if (!this.sampleRate) throw new Error("PCM arrived before the format message.");
-    const merged = new Uint8Array(this.pending.length + chunk.length);
-    merged.set(this.pending);
-    merged.set(chunk, this.pending.length);
-    this.pending = merged;
-    this.flush(false);
+    // The server sends one complete PCM message per sentence.
+    if (chunk.length % (this.channels * 2)) throw new Error("Incomplete PCM frame.");
+    if (chunk.length) this.schedule(chunk);
   }
 
   finish() {
     if (this.stopped) return;
     this.streamEnded = true;
-    this.flush(true);
     this.maybeComplete();
   }
 
   stop() {
     this.stopped = true;
-    this.pending = new Uint8Array(0);
     for (const source of this.activeSources) {
       try { source.stop(); } catch {}
       try { source.disconnect(); } catch {}
@@ -310,34 +248,12 @@ class StreamingPlayer {
     this.activeSources.clear();
   }
 
-  flush(force) {
-    if (!this.sampleRate || this.stopped) return;
-    const frameSize = this.channels * 2;
-    const threshold = 16384 - (16384 % frameSize);
-    while (this.pending.length >= threshold || (force && this.pending.length >= frameSize)) {
-      const available = this.pending.length - (this.pending.length % frameSize);
-      const length = force ? available : Math.min(available, threshold);
-      if (length <= 0) break;
-      const bytes = this.pending.slice(0, length);
-      this.pending = this.pending.slice(length);
-      this.schedule(bytes);
-    }
-    if (force && this.pending.length) {
-      console.warn("Discarding incomplete PCM frame", this.pending.length);
-      this.pending = new Uint8Array(0);
-    }
-  }
-
   // Seconds of audio actually played so far; holds position during buffering gaps.
   playedAudioSeconds() {
-    const now = this.audioContext.currentTime;
-    let played = 0;
-    for (const segment of this.segments) {
-      if (now >= segment.end) played = segment.offset + (segment.end - segment.start);
-      else if (now >= segment.start) return segment.offset + (now - segment.start);
-      else break;
-    }
-    return played;
+    const now = this.audioContext.getOutputTimestamp?.().contextTime ?? this.audioContext.currentTime;
+    while (this.segments[this.segmentIndex + 1]?.start <= now) this.segmentIndex++;
+    const segment = this.segments[this.segmentIndex];
+    return segment.offset + Math.max(0, Math.min(now, segment.end) - segment.start);
   }
 
   schedule(bytes) {
@@ -345,7 +261,6 @@ class StreamingPlayer {
     const frames = bytes.length / frameSize;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const buffer = this.audioContext.createBuffer(this.channels, frames, this.sampleRate);
-    let peak = 0;
     for (let channel = 0; channel < this.channels; channel++) {
       const output = buffer.getChannelData(channel);
       for (let frame = 0; frame < frames; frame++) {
@@ -353,14 +268,12 @@ class StreamingPlayer {
         const value = view.getInt16(offset, true);
         const sample = value < 0 ? value / 32768 : value / 32767;
         output[frame] = sample;
-        peak = Math.max(peak, Math.abs(sample));
       }
     }
     const source = this.audioContext.createBufferSource();
     source.buffer = buffer;
     source.connect(this.audioContext.destination);
     const startTime = Math.max(this.audioContext.currentTime + 0.04, this.nextStartTime);
-    if (this.playbackStartTime === null) this.playbackStartTime = startTime;
     this.nextStartTime = startTime + buffer.duration;
     this.segments.push({start: startTime, end: startTime + buffer.duration, offset: this.audioSecondsScheduled});
     this.audioSecondsScheduled += buffer.duration;
@@ -370,7 +283,6 @@ class StreamingPlayer {
       try { source.disconnect(); } catch {}
       this.maybeComplete();
     }, {once: true});
-    console.debug("PCM scheduled", {bytes: bytes.length, frames, duration: buffer.duration, peak, contextState: this.audioContext.state});
     source.start(startTime);
     if (!this.firstAudioFired) {
       this.firstAudioFired = true;
@@ -379,34 +291,25 @@ class StreamingPlayer {
   }
 
   maybeComplete() {
-    if (this.completed || this.stopped || !this.streamEnded || this.activeSources.size || this.pending.length) return;
+    if (this.completed || this.stopped || !this.streamEnded || this.activeSources.size) return;
     this.completed = true;
     this.onComplete?.();
   }
 }
 
 // ---------- WAV assembly ----------
-function concatenate(arrays) {
-  const total = arrays.reduce((sum, item) => sum + item.length, 0);
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const item of arrays) {
-    result.set(item, offset);
-    offset += item.length;
-  }
-  return result;
-}
-
-function pcmToWavBlob(pcm, sampleRate, channels, bitsPerSample) {
+function pcmToWavBlob(chunks, sampleRate, channels, bitsPerSample) {
+  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (!length) throw new Error("The server returned no audio data.");
   const bytesPerSample = bitsPerSample / 8;
   const blockAlign = channels * bytesPerSample;
-  const header = new ArrayBuffer(44 + pcm.length);
+  const header = new ArrayBuffer(44);
   const view = new DataView(header);
   const write = (offset, text) => {
     for (let index = 0; index < text.length; index++) view.setUint8(offset + index, text.charCodeAt(index));
   };
   write(0, "RIFF");
-  view.setUint32(4, 36 + pcm.length, true);
+  view.setUint32(4, 36 + length, true);
   write(8, "WAVE");
   write(12, "fmt ");
   view.setUint32(16, 16, true);
@@ -417,9 +320,8 @@ function pcmToWavBlob(pcm, sampleRate, channels, bitsPerSample) {
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, bitsPerSample, true);
   write(36, "data");
-  view.setUint32(40, pcm.length, true);
-  new Uint8Array(header, 44).set(pcm);
-  return new Blob([header], {type: "audio/wav"});
+  view.setUint32(40, length, true);
+  return new Blob([header, ...chunks], {type: "audio/wav"});
 }
 
 // ---------- Generation ----------
@@ -437,7 +339,7 @@ function closeSocket() {
 
 function resetForNewRun() {
   clearError();
-  stopLiveHighlight();
+  stopHighlight();
   closeSocket();
   player?.stop();
   player = null;
@@ -446,8 +348,8 @@ function resetForNewRun() {
   finalAudio.pause();
   finalAudio.removeAttribute("src");
   finalAudio.load();
-  clearHighlight();
-  resetTimeline();
+  timeline = new WordTimeline();
+  scrubbing = false;
   cancelled = false;
   protocolDone = false;
   audioDone = false;
@@ -501,11 +403,11 @@ async function generate(text) {
   player.onFirstAudio = () => {
     firstAudioAt = (performance.now() - startedAt) / 1000;
     setStatus("Playing live", "playing");
-    startLiveHighlight();
+    startHighlight(() => player.playedAudioSeconds());
   };
   player.onComplete = () => {
     if (failed || cancelled) return;
-    stopLiveHighlight();
+    stopHighlight();
     if (wordSpans.length) highlightWord(wordSpans.length - 1);
     finishRun();
   };
@@ -520,13 +422,12 @@ async function generate(text) {
     socket.send(JSON.stringify(request));
   });
 
-  socket.addEventListener("message", async event => {
+  socket.addEventListener("message", event => {
     if (ws !== socket || failed || cancelled) return;
     try {
       if (typeof event.data !== "string") {
-        const buffer = event.data instanceof ArrayBuffer ? event.data : await event.data.arrayBuffer();
-        const chunk = new Uint8Array(buffer);
-        pcmChunks.push(chunk.slice());
+        const chunk = new Uint8Array(event.data);
+        pcmChunks.push(chunk);
         player.push(chunk);
         return;
       }
@@ -538,15 +439,13 @@ async function generate(text) {
           player.setFormat(Number(message.sampleRate), Number(message.channels), Number(message.bitsPerSample));
           break;
         case "sentence":
-          addSentenceToTimeline(message);
+          timeline.append(message);
           break;
         case "audio_done": {
           audioDone = true;
-          player.finish();
           if (!format) throw new Error("Audio ended without a format message.");
-          const pcm = concatenate(pcmChunks);
-          if (!pcm.length) throw new Error("The server returned no audio data.");
-          const blob = pcmToWavBlob(pcm, format.sampleRate, format.channels, format.bitsPerSample);
+          const blob = pcmToWavBlob(pcmChunks, format.sampleRate, format.channels, format.bitsPerSample);
+          pcmChunks.length = 0;
           objectUrl = URL.createObjectURL(blob);
           finalAudio.src = objectUrl;
           finalAudio.playbackRate = currentSpeed;
@@ -562,11 +461,12 @@ async function generate(text) {
             timeDisplay.textContent = `0:00 / ${formatTime(finalAudio.duration)}`;
           }, {once: true});
           finalAudio.load();
+          player.finish();
           break;
         }
         case "alignment":
-          alignmentWords = Array.isArray(message.words) && message.words.length ? message.words : null;
-          alignmentPointer = 0;
+          if (Array.isArray(message.words)) timeline.align(message.words);
+          if (!generating && finalAudio.paused && finalAudio.currentTime > 0) updateReplayHighlight();
           break;
         case "alignment_error":
           console.info("Forced alignment unavailable:", message.message);
@@ -590,8 +490,9 @@ async function generate(text) {
     if (ws !== socket) return;
     ws = null;
     console.debug("WebSocket closed", {code: event.code, wasClean: event.wasClean, protocolDone, audioDone});
-    // A normal close after done must never stop scheduled Web Audio playback.
-    if (cancelled || failed || protocolDone || (audioDone && event.code === 1000)) return;
+    // After audio_done only optional alignment remains. Losing it must not
+    // interrupt scheduled playback or an active replay highlight.
+    if (cancelled || failed || protocolDone || audioDone) return;
     failRun("Connection closed before the server completed the request.");
   });
 }
@@ -600,7 +501,7 @@ function failRun(message) {
   if (failed) return;
   failed = true;
   protocolDone = true;
-  stopLiveHighlight();
+  stopHighlight();
   player?.stop();
   closeSocket();
   setUiGenerating(false);
@@ -612,7 +513,7 @@ function cancelGeneration() {
   cancelled = true;
   protocolDone = true;
   closeSocket();
-  stopLiveHighlight();
+  stopHighlight();
   player?.stop();
   finalAudio.pause();
   setUiGenerating(false);
@@ -642,30 +543,39 @@ playBtn.addEventListener("click", async () => {
   }
 });
 
+function updateReplayHighlight() {
+  highlightWord(timeline.indexAt(finalAudio.currentTime));
+}
+
 finalAudio.addEventListener("play", () => {
+  if (generating || finalAudio.paused) return;
+  startHighlight(() => finalAudio.currentTime);
   setPlayIcon(true);
   setStatus("Playing", "playing");
 });
 finalAudio.addEventListener("pause", () => {
+  if (generating || !finalAudio.paused) return;
+  stopHighlight();
+  updateReplayHighlight();
   setPlayIcon(false);
   if (!finalAudio.ended) setStatus("Paused");
 });
 finalAudio.addEventListener("ended", () => {
+  if (generating || !finalAudio.ended) return;
+  stopHighlight();
+  updateReplayHighlight();
   setPlayIcon(false);
   setStatus("Finished — ready to replay");
 });
 finalAudio.addEventListener("timeupdate", () => {
-  if (!Number.isFinite(finalAudio.duration) || finalAudio.duration <= 0) return;
+  if (generating || !Number.isFinite(finalAudio.duration) || finalAudio.duration <= 0) return;
   timeDisplay.textContent = `${formatTime(finalAudio.currentTime)} / ${formatTime(finalAudio.duration)}`;
   if (!scrubbing) seekSlider.value = String(Math.round(finalAudio.currentTime / finalAudio.duration * 1000));
-  const index = wordIndexForElapsed(finalAudio.currentTime);
-  if (index !== null && wordSpans.length) highlightWord(Math.min(index, wordSpans.length - 1));
 });
 seekSlider.addEventListener("input", () => {
-  scrubbing = true;
   if (!Number.isFinite(finalAudio.duration) || finalAudio.duration <= 0) return;
+  scrubbing = true;
   finalAudio.currentTime = Number(seekSlider.value) / 1000 * finalAudio.duration;
-  const index = wordIndexForElapsed(finalAudio.currentTime);
-  if (index !== null && wordSpans.length) highlightWord(Math.min(index, wordSpans.length - 1));
+  updateReplayHighlight();
 });
 seekSlider.addEventListener("change", () => { scrubbing = false; });

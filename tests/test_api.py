@@ -74,6 +74,7 @@ def test_websocket_streams_sentences(settings, monkeypatch):
         "text": "Hello there.",
         "wordStart": 0,
         "wordCount": 2,
+        "wordStarts": [0, 1 / 24000],
         "duration": 2 / 24000,
     }
     assert messages[2]["wordStart"] == 2
@@ -225,11 +226,29 @@ def test_internal_errors_are_not_leaked(settings, monkeypatch, tmp_path):
         assert "hf download" not in text
 
 
+def test_disconnect_wins_when_synthesis_finishes_at_the_same_time():
+    import asyncio
+
+    from screen_reader.api import ClientDisconnected, run_unless_disconnected
+
+    async def scenario():
+        work = asyncio.get_running_loop().create_future()
+        work.set_result(PCM)
+        disconnected = asyncio.Event()
+        disconnected.set()
+        with pytest.raises(ClientDisconnected):
+            await run_unless_disconnected(work, disconnected.wait)
+
+    asyncio.run(scenario())
+
+
 def test_disconnect_cancels_queued_synthesis(settings, monkeypatch):
     import asyncio
     import threading
 
-    from screen_reader.api import ClientDisconnected, run_unless_disconnected
+    from fastapi import Request
+
+    from screen_reader.api import ClientDisconnected, run_unless_disconnected, wait_for_http_disconnect
     from screen_reader.engine import WoofEngine
 
     started = threading.Event()
@@ -251,11 +270,13 @@ def test_disconnect_cancels_queued_synthesis(settings, monkeypatch):
 
         gone = asyncio.Event()
 
-        async def disconnected():
+        async def receive():
             await gone.wait()
+            return {"type": "http.disconnect"}
 
+        request = Request({"type": "http"}, receive)
         queued = asyncio.ensure_future(
-            run_unless_disconnected(engine.synthesize("second", "juno"), disconnected)
+            run_unless_disconnected(engine.synthesize("second", "juno"), lambda: wait_for_http_disconnect(request))
         )
         await asyncio.sleep(0.05)
         gone.set()
@@ -273,3 +294,4 @@ def test_index_is_served_from_package(settings):
     with TestClient(create_app(Settings.from_env())) as client:
         assert client.get("/").status_code == 200
         assert client.get("/static/app.js").status_code == 200
+        assert "javascript" in client.get("/static/timeline.mjs").headers["content-type"]

@@ -26,7 +26,8 @@ from .errors import (
     ScreenReaderError,
     ValidationError,
 )
-from .text import split_sentences
+from .text import indexed_sentences, split_sentences
+from .timing import estimate_word_starts
 
 
 log = logging.getLogger(__name__)
@@ -59,9 +60,11 @@ async def run_unless_disconnected(
     watch_task = asyncio.ensure_future(disconnected())
     try:
         await asyncio.wait({work_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
-        if work_task.done():
-            return work_task.result()
-        raise ClientDisconnected
+        # Disconnect can be delivered only once. If both tasks finished,
+        # avoid starting another sentence for a client that has gone away.
+        if watch_task.done():
+            raise ClientDisconnected
+        return work_task.result()
     finally:
         for task in (work_task, watch_task):
             if not task.done():
@@ -77,8 +80,12 @@ async def wait_for_ws_disconnect(ws: WebSocket) -> None:
 
 
 async def wait_for_http_disconnect(request: Request) -> None:
-    while not await request.is_disconnected():
-        await asyncio.sleep(0.25)
+    # The route has consumed the form body. Wait for the ASGI disconnect
+    # directly so cancelling this watcher cannot race is_disconnected's cancel scope.
+    while True:
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            return
 
 
 def validate_voice(value: object) -> str:
@@ -258,16 +265,8 @@ async def tts_ws(ws: WebSocket):
 
         voice = validate_voice(init.get("voice"))
 
-        sentences = split_sentences(text)
-
-        if not sentences:
-            raise ValidationError(
-                "No text provided."
-            )
-
         engine = engine_from(ws)
         all_pcm = bytearray()
-        word_cursor = 0
 
         with engine.admit():
             if not await send_json(
@@ -281,7 +280,7 @@ async def tts_ws(ws: WebSocket):
             ):
                 return
 
-            for index, sentence in enumerate(sentences):
+            for index, (word_start, sentence) in enumerate(indexed_sentences(text)):
                 pcm = await run_unless_disconnected(
                     engine.synthesize(sentence, voice),
                     disconnected,
@@ -289,7 +288,7 @@ async def tts_ws(ws: WebSocket):
 
                 bytes_per_frame = CHANNELS * BITS_PER_SAMPLE // 8
                 duration = len(pcm) / bytes_per_frame / SAMPLE_RATE
-                word_count = len(sentence.split())
+                words = sentence.split()
 
                 if not await send_json(
                     ws,
@@ -297,14 +296,13 @@ async def tts_ws(ws: WebSocket):
                         "type": "sentence",
                         "index": index,
                         "text": sentence,
-                        "wordStart": word_cursor,
-                        "wordCount": word_count,
+                        "wordStart": word_start,
+                        "wordCount": len(words),
+                        "wordStarts": estimate_word_starts(words, pcm, SAMPLE_RATE),
                         "duration": duration,
                     },
                 ):
                     return
-
-                word_cursor += word_count
 
                 if not await _send_bytes(ws, pcm):
                     log.info(
@@ -314,7 +312,8 @@ async def tts_ws(ws: WebSocket):
                     )
                     return
 
-                all_pcm.extend(pcm)
+                if settings.alignment_enabled:
+                    all_pcm.extend(pcm)
 
         if not await send_json(
             ws,
