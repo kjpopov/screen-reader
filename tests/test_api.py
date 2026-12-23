@@ -74,6 +74,7 @@ def test_websocket_streams_sentences(settings, monkeypatch):
         "text": "Hello there.",
         "wordStart": 0,
         "wordCount": 2,
+        "wordStarts": [0, 1 / 24000],
         "duration": 2 / 24000,
     }
     assert messages[2]["wordStart"] == 2
@@ -273,3 +274,4 @@ def test_index_is_served_from_package(settings):
     with TestClient(create_app(Settings.from_env())) as client:
         assert client.get("/").status_code == 200
         assert client.get("/static/app.js").status_code == 200
+        assert "javascript" in client.get("/static/timeline.mjs").headers["content-type"]
