@@ -193,6 +193,46 @@ def test_kitten_empty_suffix_and_queue_timeout(kitten):
         assert not installed[-1].calls
 
 
+def test_queue_timeout_expires_while_worker_is_blocked(kitten):
+    from screen_reader.errors import Overloaded
+
+    settings, installed = kitten
+    engine = create_app(replace(settings, max_concurrent_requests=2)).state.engine
+    engine.open()
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_worker(_chunk, _pcm):
+            started.set()
+            await release.wait()
+
+        async def read(voice):
+            with engine.admit():
+                await engine.stream(TEXT, voice, 0, hold_worker)
+
+        running = asyncio.create_task(read("danny"))
+        try:
+            await started.wait()
+            engine.queue_timeout = 0.05
+            with pytest.raises(Overloaded):
+                await asyncio.wait_for(read("eleanor"), timeout=1)
+            with engine.admit():  # The timed-out request released its slot.
+                assert not running.done()
+        finally:
+            release.set()
+            await running
+        engine.queue_timeout = settings.queue_timeout_seconds
+        await read("danny")
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    finally:
+        engine.close()
+    assert installed[0].calls == [(TEXT, "danny", 0)] * 2
+
+
 def test_default_app_serves_reader_and_voices(kitten, monkeypatch):
     monkeypatch.delenv("KITTEN_MODEL_DIR", raising=False)
     _, installed = kitten

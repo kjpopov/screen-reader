@@ -79,6 +79,7 @@ class KittenEngine:
         loop = asyncio.get_running_loop()
         request = kittencpp.Request()
         deadline = time.monotonic() + self.queue_timeout
+        started = loop.create_future()
         stopped = threading.Event()
         ready = threading.Event()
         chunks = asyncio.Queue(maxsize=1)
@@ -95,6 +96,7 @@ class KittenEngine:
         def produce():
             if time.monotonic() > deadline:
                 raise Overloaded(MSG_OVERLOADED)
+            loop.call_soon_threadsafe(started.set_result, None)
             try:
                 self._model.stream(
                     text, voice, receive, request=request, resume_byte=resume_byte
@@ -113,6 +115,15 @@ class KittenEngine:
         job.add_done_callback(finished)
         delivered = False
         try:
+            # The only worker may be blocked sending another client's audio.
+            # Limit the queue wait independently of synthesis and playback time.
+            done, _ = await asyncio.wait(
+                {started, job},
+                timeout=deadline - time.monotonic(),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                raise Overloaded(MSG_OVERLOADED)
             while (item := await chunks.get()) is not None:
                 await consume(*item)
                 delivered = True
