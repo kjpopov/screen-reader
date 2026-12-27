@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from .alignment import AlignmentRunner
 from .api import router
 from .config import Settings
 from .engine import WoofEngine
+from .kitten import KittenEngine
 
 
 def configure_logging() -> None:
@@ -51,20 +53,24 @@ def create_app(
 
     settings = settings or Settings.from_env()
 
-    engine = WoofEngine(
-        settings.woof_model_dir,
-        max_requests=settings.max_concurrent_requests,
-        queue_timeout=settings.queue_timeout_seconds,
-    )
+    limits = (settings.max_concurrent_requests, settings.queue_timeout_seconds)
+    if settings.tts_backend == "kitten":
+        engine = KittenEngine(settings.kitten_model_dir, *limits)
+    elif settings.tts_backend == "woof":
+        engine = WoofEngine(settings.woof_model_dir, *limits)
+    else:
+        raise ValueError("TTS_BACKEND must be woof or kitten")
     aligner = AlignmentRunner()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         try:
+            if isinstance(engine, KittenEngine):
+                await asyncio.to_thread(engine.open)
             yield
         finally:
             aligner.close()
-            engine.close()
+            await asyncio.to_thread(engine.close)
 
     app = FastAPI(
         title="Screen Reader",

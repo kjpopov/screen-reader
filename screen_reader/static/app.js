@@ -1,4 +1,4 @@
-import {WordTimeline} from "./timeline.mjs";
+import {SourceText, WordTimeline} from "./timeline.mjs";
 
 /* Screen Reader frontend for /api/tts/ws.
  * Binary WebSocket messages are raw interleaved PCM, not WAV files.
@@ -34,6 +34,7 @@ const finalAudio = document.getElementById("final-audio");
 // ---------- State ----------
 let wordSpans = [];
 let activeIndex = -1;
+let readCount = 0;
 let currentSpeed = 1.0;
 let ws = null;
 let player = null;
@@ -47,6 +48,9 @@ let failed = false;
 let highlightFrame = null;
 let scrubbing = false;
 let timeline = new WordTimeline();
+let source = null;
+let tail = null;
+let readingVoice = "";
 
 // ---------- Init ----------
 async function loadVoices() {
@@ -54,6 +58,12 @@ async function loadVoices() {
     const response = await fetch("/api/voices");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
+    if (data.backend === "kitten") {
+      const credit = document.getElementById("voice-credit");
+      credit.href = "https://github.com/kjpopov/kittencpp";
+      credit.textContent = "Voice by kittencpp";
+      readerEmpty.lastElementChild.textContent = "click a word in the reader to play from there";
+    }
     voiceSelect.replaceChildren();
     for (const voice of data.voices || []) {
       const option = document.createElement("option");
@@ -109,11 +119,23 @@ async function ensureAudioContext() {
 }
 
 // ---------- Reader ----------
-function renderReader(text) {
+function renderReader(text, native = false) {
   readerLines.replaceChildren();
   wordSpans = [];
   activeIndex = -1;
-  readerScroll.scrollTop = 0;
+  readCount = 0;
+  source = native ? new SourceText(text) : null;
+  tail = null;
+  readerEmpty.style.display = "none";
+  readerLines.classList.add("visible");
+  if (native) {
+    tail = document.createElement("div");
+    tail.className = "line-content source-text";
+    tail.title = "Click to read from here";
+    tail.textContent = text;
+    readerLines.append(tail);
+    return;
+  }
   const paragraphs = text.split(/\n+/).map(value => value.trim()).filter(Boolean);
   paragraphs.forEach((paragraph, index) => {
     const row = document.createElement("div");
@@ -133,20 +155,42 @@ function renderReader(text) {
     row.append(gutter, content);
     readerLines.appendChild(row);
   });
-  readerEmpty.style.display = paragraphs.length ? "none" : "";
-  readerLines.classList.toggle("visible", paragraphs.length > 0);
 }
 
-function highlightWord(index) {
-  if (index === activeIndex || index >= wordSpans.length) return;
+// Keep unspoken Markdown as text nodes. Each chunk replaces only the remaining suffix.
+function appendWords(words) {
+  let cursor = source.text.length - tail.lastChild.length;
+  const fragment = document.createDocumentFragment();
+  for (const word of words) {
+    const begin = source.indexAt(word.beginByte);
+    const end = source.indexAt(word.endByte);
+    if (begin < cursor || end <= begin) throw new Error("Invalid word range.");
+    if (begin > cursor) fragment.append(source.text.slice(cursor, begin));
+    const span = document.createElement("span");
+    span.className = "word";
+    span.dataset.index = String(wordSpans.length);
+    span.dataset.byte = String(word.beginByte);
+    span.textContent = source.text.slice(begin, end);
+    fragment.append(span);
+    wordSpans.push(span);
+    cursor = end;
+  }
+  fragment.append(document.createTextNode(source.text.slice(cursor)));
+  tail.lastChild.replaceWith(fragment);
+}
+
+function highlightAt(seconds) {
+  const {active: index, read} = timeline.positionAt(seconds);
+  if (index === activeIndex && read === readCount) return;
   wordSpans[activeIndex]?.classList.remove("active");
   // Only touch words crossed by the playhead, in either direction.
-  for (let i = Math.max(0, Math.min(activeIndex, index)); i < Math.max(activeIndex, index); i++) {
-    wordSpans[i].classList.toggle("read", i < index);
+  for (let i = Math.min(readCount, read); i < Math.max(readCount, read); i++) {
+    wordSpans[i].classList.toggle("read", i < read);
   }
+  readCount = read;
   activeIndex = index;
   if (index < 0) {
-    readerScroll.scrollTop = 0;
+    if (!read) readerScroll.scrollTop = 0;
     return;
   }
   const next = wordSpans[index];
@@ -186,7 +230,7 @@ function formatTime(seconds) {
 function startHighlight(clock) {
   stopHighlight();
   const tick = () => {
-    highlightWord(timeline.indexAt(clock()));
+    highlightAt(clock());
     highlightFrame = requestAnimationFrame(tick);
   };
   tick();
@@ -228,7 +272,7 @@ class StreamingPlayer {
   push(chunk) {
     if (this.stopped) return;
     if (!this.sampleRate) throw new Error("PCM arrived before the format message.");
-    // The server sends one complete PCM message per sentence.
+    // The server sends one complete PCM message per synthesis chunk.
     if (chunk.length % (this.channels * 2)) throw new Error("Incomplete PCM frame.");
     if (chunk.length) this.schedule(chunk);
   }
@@ -338,6 +382,8 @@ function closeSocket() {
 }
 
 function resetForNewRun() {
+  source = null;
+  tail = null;
   clearError();
   stopHighlight();
   closeSocket();
@@ -367,15 +413,16 @@ function resetForNewRun() {
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (generating) return;
-  const text = textInput.value.trim();
-  if (!text) {
+  const text = textInput.value;
+  if (!text.trim()) {
     showError("Paste some text first.");
     return;
   }
   try {
     // Resume inside the user gesture before network work begins.
     await ensureAudioContext();
-    await generate(text);
+    readingVoice = voiceSelect.value;
+    generate(text);
   } catch (error) {
     console.error(error);
     failRun(error.message || "Could not start audio.");
@@ -384,17 +431,59 @@ form.addEventListener("submit", async event => {
 
 stopBtn.addEventListener("click", () => cancelGeneration());
 
-async function generate(text) {
+readerLines.addEventListener("click", async event => {
+  if (!source || !tail.contains(event.target) || !window.getSelection().isCollapsed) return;
+  const span = event.target.closest(".word");
+  try {
+    if (span && audioDone && objectUrl) {
+      // The assembled WAV is already in memory, even if live playback is still running.
+      player.stop();
+      if (generating) stopHighlight();
+      setUiGenerating(false);
+      playBtn.disabled = seekSlider.disabled = false;
+      finalAudio.currentTime = timeline.starts[Number(span.dataset.index)];
+      updateReplayHighlight();
+      if (finalAudio.paused) await finalAudio.play();
+      return;
+    }
+    let byte;
+    if (span) {
+      byte = Number(span.dataset.byte);
+    } else {
+      // For text ahead of synthesis, convert the clicked caret to a source offset.
+      const {clientX: x, clientY: y} = event;
+      const caret = document.caretPositionFromPoint?.(x, y);
+      const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+      const node = caret?.offsetNode ?? range?.startContainer;
+      if (node?.parentNode !== tail || node.nodeType !== Node.TEXT_NODE) return;
+      const offset = caret?.offset ?? range.startOffset;
+      const before = document.createRange();
+      before.setStart(tail, 0);
+      before.setEnd(node, offset);
+      let index = before.toString().length;
+      if (offset && !/\s/.test(source.text[index - 1]) && !/\w/.test(source.text[index] ?? "")) index--;
+      byte = source.byteAt(index);
+    }
+    const selected = source;
+    await ensureAudioContext();
+    if (selected === source) generate(selected.text, byte);
+  } catch (error) {
+    failRun(error.message || "Could not seek.");
+  }
+});
+
+function generate(text, resumeByte = 0) {
   resetForNewRun();
-  renderReader(text);
+  if (!resumeByte) readerScroll.scrollTop = 0;
   setUiGenerating(true);
   setStatus("Connecting…", "busy");
 
   const request = {text};
-  if (voiceSelect.value) request.voice = voiceSelect.value;
+  if (readingVoice) request.voice = readingVoice;
+  if (resumeByte) request.resumeByte = resumeByte;
 
-  const context = await ensureAudioContext();
-  player = new StreamingPlayer(context);
+  player = new StreamingPlayer(sharedAudioContext);
+  const run = player;
   const startedAt = performance.now();
   let firstAudioAt = null;
   let format = null;
@@ -408,7 +497,7 @@ async function generate(text) {
   player.onComplete = () => {
     if (failed || cancelled) return;
     stopHighlight();
-    if (wordSpans.length) highlightWord(wordSpans.length - 1);
+    highlightAt(run.audioSecondsScheduled);
     finishRun();
   };
 
@@ -436,7 +525,12 @@ async function generate(text) {
       switch (message.type) {
         case "format":
           format = message;
+          renderReader(text, message.backend === "kitten");
           player.setFormat(Number(message.sampleRate), Number(message.channels), Number(message.bitsPerSample));
+          break;
+        case "chunk":
+          appendWords(message.words);
+          timeline.appendChunk(message, format.sampleRate);
           break;
         case "sentence":
           timeline.append(message);
@@ -453,6 +547,7 @@ async function generate(text) {
           downloadLink.href = objectUrl;
           downloadLink.setAttribute("aria-disabled", "false");
           finalAudio.addEventListener("loadedmetadata", () => {
+            if (player !== run) return;
             const elapsed = (performance.now() - startedAt) / 1000;
             const stats = [];
             if (firstAudioAt !== null) stats.push(`first audio ${firstAudioAt.toFixed(2)}s`);
@@ -544,7 +639,7 @@ playBtn.addEventListener("click", async () => {
 });
 
 function updateReplayHighlight() {
-  highlightWord(timeline.indexAt(finalAudio.currentTime));
+  highlightAt(finalAudio.currentTime);
 }
 
 finalAudio.addEventListener("play", () => {

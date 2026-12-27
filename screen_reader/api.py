@@ -13,9 +13,7 @@ from .config import Settings
 from .engine import (
     BITS_PER_SAMPLE,
     CHANNELS,
-    DEFAULT_VOICE,
     SAMPLE_RATE,
-    VOICES,
     WoofEngine,
     pcm16_to_wav,
 )
@@ -26,9 +24,9 @@ from .errors import (
     ScreenReaderError,
     ValidationError,
 )
+from .kitten import KittenEngine
 from .text import indexed_sentences, split_sentences
 from .timing import estimate_word_starts
-
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +37,7 @@ def settings_from(scope: Request | WebSocket) -> Settings:
     return scope.app.state.settings
 
 
-def engine_from(scope: Request | WebSocket) -> WoofEngine:
+def engine_from(scope: Request | WebSocket) -> WoofEngine | KittenEngine:
     return scope.app.state.engine
 
 
@@ -88,32 +86,35 @@ async def wait_for_http_disconnect(request: Request) -> None:
             return
 
 
-def validate_voice(value: object) -> str:
-    voice = str(value or DEFAULT_VOICE).strip().lower()
-
-    if voice not in VOICES:
-        raise ValidationError(
-            f"Unknown voice {voice!r}. "
-            f"Choose one of: {', '.join(VOICES)}."
-        )
+def validate_voice(value: object, engine: WoofEngine | KittenEngine) -> str:
+    voice = str(value or engine.default_voice).strip().lower()
+    if voice not in engine.voices:
+        raise ValidationError(f"Unknown voice. Choose one of: {', '.join(engine.voices)}.")
 
     return voice
 
 
 def validate_text(
-    text: str,
+    text: object,
     settings: Settings,
 ) -> str:
-    text = text.strip()
-
-    if not text:
+    if not isinstance(text, str) or not text.strip():
         raise ValidationError("No text provided.")
+
+    if settings.tts_backend == "woof":
+        text = text.strip()
 
     if len(text) > settings.max_text_chars:
         raise ValidationError(
             f"Text exceeds {settings.max_text_chars} characters."
         )
 
+    try:
+        size = len(text.encode())
+    except UnicodeEncodeError as exc:
+        raise ValidationError("Expected valid UTF-8 text.") from exc
+    if "\0" in text or (settings.tts_backend == "kitten" and size > 1024 * 1024):
+        raise ValidationError("Invalid text or input too large.")
     return text
 
 
@@ -138,8 +139,12 @@ async def send_json(
 
 
 @router.get("/voices")
-async def voices() -> dict[str, list[str] | str]:
-    return {"voices": list(VOICES), "default": DEFAULT_VOICE}
+async def voices(request: Request) -> dict[str, list[str] | str]:
+    engine = engine_from(request)
+    result = {"voices": list(engine.voices), "default": engine.default_voice}
+    if isinstance(engine, KittenEngine):
+        result["backend"] = "kitten"
+    return result
 
 
 @router.post("/tts")
@@ -149,24 +154,28 @@ async def tts(request: Request):
     try:
         form = await request.form()
 
-        text = validate_text(
-            str(form.get("text") or ""),
-            settings,
-        )
-
-        voice = validate_voice(form.get("voice"))
-
-        pcm = bytearray()
         engine = engine_from(request)
+        text = validate_text(form.get("text"), settings)
+        voice = validate_voice(form.get("voice"), engine)
+        pcm = bytearray()
+
+        async def collect(_chunk, data):
+            pcm.extend(data)
 
         with engine.admit():
-            for sentence in split_sentences(text):
-                pcm.extend(
-                    await run_unless_disconnected(
-                        engine.synthesize(sentence, voice),
-                        lambda: wait_for_http_disconnect(request),
-                    )
+            if isinstance(engine, KittenEngine):
+                await run_unless_disconnected(
+                    engine.stream(text, voice, 0, collect),
+                    lambda: wait_for_http_disconnect(request),
                 )
+            else:
+                for sentence in split_sentences(text):
+                    pcm.extend(
+                        await run_unless_disconnected(
+                            engine.synthesize(sentence, voice),
+                            lambda: wait_for_http_disconnect(request),
+                        )
+                    )
 
     except ClientDisconnected:
         log.info("HTTP client disconnected during synthesis")
@@ -229,6 +238,24 @@ async def _send_bytes(ws: WebSocket, data: bytes) -> bool:
         return False
 
 
+async def send_kitten_chunk(ws: WebSocket, chunk, pcm: bytes) -> None:
+    message = {
+        "type": "chunk",
+        "sampleOffset": chunk.sample_offset,
+        "words": [
+            {
+                "beginByte": word.begin_byte,
+                "endByte": word.end_byte,
+                "beginSample": word.begin_sample,
+                "endSample": word.end_sample,
+            }
+            for word in chunk.words
+        ],
+    }
+    if not await send_json(ws, message) or not await _send_bytes(ws, pcm):
+        raise ClientDisconnected
+
+
 @router.websocket("/tts/ws")
 async def tts_ws(ws: WebSocket):
     await ws.accept()
@@ -258,26 +285,35 @@ async def tts_ws(ws: WebSocket):
                 "a JSON object."
             )
 
-        text = validate_text(
-            str(init.get("text") or ""),
-            settings,
-        )
-
-        voice = validate_voice(init.get("voice"))
-
         engine = engine_from(ws)
-        all_pcm = bytearray()
+        text = validate_text(init.get("text"), settings)
+        voice = validate_voice(init.get("voice"), engine)
+        resume = init.get("resumeByte", 0)
+        if type(resume) is not int or not 0 <= resume <= len(text.encode()):
+            raise ValidationError("Invalid resume byte offset.")
+        audio_format = {
+            "type": "format",
+            "sampleRate": SAMPLE_RATE,
+            "channels": CHANNELS,
+            "bitsPerSample": BITS_PER_SAMPLE,
+        }
+        if isinstance(engine, KittenEngine):
+            with engine.admit():
+                if not await send_json(ws, {**audio_format, "backend": "kitten"}):
+                    return
+                await run_unless_disconnected(
+                    engine.stream(text, voice, resume, lambda chunk, pcm: send_kitten_chunk(ws, chunk, pcm)),
+                    disconnected,
+                )
+            if await send_json(ws, {"type": "audio_done"}):
+                await send_json(ws, {"type": "done"})
+            return
 
+        if resume:
+            raise ValidationError("Resuming requires the Kitten backend.")
+        all_pcm = bytearray()
         with engine.admit():
-            if not await send_json(
-                ws,
-                {
-                    "type": "format",
-                    "sampleRate": SAMPLE_RATE,
-                    "channels": CHANNELS,
-                    "bitsPerSample": BITS_PER_SAMPLE,
-                },
-            ):
+            if not await send_json(ws, audio_format):
                 return
 
             for index, (word_start, sentence) in enumerate(indexed_sentences(text)):
