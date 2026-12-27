@@ -32,43 +32,12 @@ export class SourceText {
 export class WordTimeline {
   starts = [];
   ends = [];
-  duration = 0;
 
   appendChunk({sampleOffset, words}, sampleRate) {
     for (const word of words) {
       this.starts.push((sampleOffset + word.beginSample) / sampleRate);
       this.ends.push((sampleOffset + word.endSample) / sampleRate);
     }
-  }
-
-  append({wordStart, wordCount, duration, wordStarts}) {
-    for (let i = 0; i < wordCount; i++) {
-      // A long token can span chunks. Keep its first onset.
-      this.starts[wordStart + i] ??= this.duration + (wordStarts?.[i] ?? duration * i / wordCount);
-    }
-    this.duration += duration;
-  }
-
-  align(words) {
-    // MMS_FA omits some tokens (e.g. numbers). Keep estimates in gaps when
-    // possible, interpolating if they would cross an aligned boundary.
-    let previous = -1;
-    let lower = 0;
-    const fillGap = (until, upper) => {
-      const count = until - previous - 1;
-      if (!count || (this.starts[previous + 1] >= lower && this.starts[until - 1] < upper)) return;
-      for (let i = 0; i < count; i++) {
-        this.starts[previous + 1 + i] = lower + (upper - lower) * i / count;
-      }
-    };
-    for (const {wordIndex, start, end} of words) {
-      if (wordIndex <= previous || wordIndex >= this.starts.length || start < lower || end > this.duration) continue;
-      fillGap(wordIndex, start);
-      this.starts[wordIndex] = start;
-      previous = wordIndex;
-      lower = end;
-    }
-    fillGap(this.starts.length, this.duration);
   }
 
   positionAt(seconds) {
@@ -81,9 +50,5 @@ export class WordTimeline {
     const index = low - 1;
     const finished = index >= 0 && seconds >= this.ends[index];
     return {active: finished ? -1 : index, read: finished ? low : Math.max(0, index)};
-  }
-
-  indexAt(seconds) {
-    return this.positionAt(seconds).active;
   }
 }

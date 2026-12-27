@@ -1,2 +1,2 @@
-# Base dependencies live in pyproject.toml. For forced alignment, install -e '.[alignment]'.
+# Install alongside the native kittencpp wheel; see README.md.
 -e .

@@ -389,24 +389,9 @@ input#speed-slider::-moz-range-thumb {
 .reader-lines { display: none; }
 .reader-lines.visible { display: block; }
 
-.reader-line {
-  display: flex;
-  align-items: baseline;
-  gap: 20px;
-  padding: 6px 0;
-}
-
-.line-num {
-  flex-shrink: 0;
-  width: 2.2em;
-  text-align: right;
-  color: var(--fg-faint);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  user-select: none;
-}
-
-.line-content {
+.source-text {
+  white-space: pre-wrap;
+  cursor: pointer;
   overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: clamp(20px, 2.4vw, 28px);
@@ -421,7 +406,6 @@ input#speed-slider::-moz-range-thumb {
   transition: color var(--transition);
 }
 
-.source-text { white-space: pre-wrap; cursor: pointer; }
 .source-text .word:hover { text-decoration: underline; }
 
 .word.active {

@@ -1,8 +1,8 @@
-from pathlib import Path
 import pytest
+
 from screen_reader.config import Settings
 
 
 @pytest.fixture
-def settings(tmp_path: Path):
-    return Settings(tmp_path, tmp_path / "static", tmp_path / "woof", 1000, False, 2.0)
+def settings(tmp_path):
+    return Settings(static_dir=tmp_path / "static", max_text_chars=1000)

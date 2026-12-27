@@ -19,7 +19,3 @@ class SynthesisFailed(ScreenReaderError):
 
 class Overloaded(ScreenReaderError):
     pass
-
-
-class AlignmentFailed(ScreenReaderError):
-    pass
