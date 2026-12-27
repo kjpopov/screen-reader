@@ -2,9 +2,15 @@
 
 Read English text and Markdown aloud locally with [kittencpp](https://github.com/kjpopov/kittencpp). Paste a document, choose a voice and select **Generate & read**. The reader highlights the original text using model timings, including phrases like `$12.50` and `3.5 kg`.
 
+- Select **Preview** to hear a short sample of the selected voice. It pauses replay and leaves your text, recording and replay position intact. Samples are reused until you reload the page.
+- Choose mono, sans serif or serif, set the font size from 16 to 48 px, and adjust line spacing. **Reset** restores the typography defaults. Collapse the sidebar for more reading space.
 - Click a word in a completed recording to replay from there without generating new audio.
 - Click during generation or before the start of a resumed recording to stop and read from that position. **Download** saves the current recording, which then contains only the selected suffix.
-- The speed slider adjusts replay. Live speech plays at the voice’s natural speed.
+- The speed slider adjusts replay. Live speech and previews play at the voice’s natural speed.
+
+The browser remembers your voice, replay speed and typography when local storage is available. The app keeps documents and audio out of local storage. Fonts come from your device.
+
+Live reading starts sooner by skipping up to half a second of leading quiet in the first buffer. It keeps 50 ms before the earlier of the first detected signal and the model’s first word. Replay and downloads retain the complete recording.
 
 ## Run locally
 

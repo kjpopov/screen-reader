@@ -1,4 +1,5 @@
-import {SourceText, WordTimeline} from "./timeline.mjs";
+import {preferences, loadPreferences, savePreferences} from "./preferences.mjs";
+import {SourceText, WordTimeline, liveStartOffset} from "./timeline.mjs";
 
 /* Screen Reader frontend for /api/tts/ws.
  * Binary WebSocket messages are raw interleaved PCM, not WAV files.
@@ -30,12 +31,21 @@ const timeDisplay = document.getElementById("time-display");
 const seekSlider = document.getElementById("seek-slider");
 const downloadLink = document.getElementById("download-link");
 const finalAudio = document.getElementById("final-audio");
+const previewBtn = document.getElementById("preview-btn");
+const previewStatus = document.getElementById("preview-status");
+const font = document.getElementById("reader-font");
+const spacing = document.getElementById("reader-spacing");
+const size = document.getElementById("reader-size");
+const smaller = document.getElementById("smaller");
+const larger = document.getElementById("larger");
 
 // ---------- State ----------
 let wordSpans = [];
 let activeIndex = -1;
 let readCount = 0;
-let currentSpeed = 1.0;
+const settings = loadPreferences();
+const previews = new Map();
+let preview = null;
 let ws = null;
 let player = null;
 let sharedAudioContext = null;
@@ -64,7 +74,11 @@ async function loadVoices() {
       option.textContent = voice;
       voiceSelect.appendChild(option);
     }
-    if (data.default) voiceSelect.value = data.default;
+    if (!voiceSelect.options.length) throw new Error("No voices installed.");
+    voiceSelect.value = data.voices.includes(settings.voice) ? settings.voice : data.default;
+    if (!voiceSelect.value) voiceSelect.selectedIndex = 0;
+    voiceSelect.disabled = false;
+    previewBtn.disabled = generating;
   } catch (error) {
     console.error("Could not load voices", error);
     const option = document.createElement("option");
@@ -75,8 +89,46 @@ async function loadVoices() {
 }
 loadVoices();
 
+voiceSelect.addEventListener("change", () => {
+  stopPreview();
+  settings.voice = voiceSelect.value;
+  savePreferences(settings);
+});
+
+function applyTypography() {
+  font.value = settings.font;
+  spacing.value = String(settings.spacing);
+  size.value = settings.size + " px";
+  smaller.disabled = settings.size <= 16;
+  larger.disabled = settings.size >= 48;
+  readerScroll.dataset.font = settings.font;
+  readerScroll.style.setProperty("--reader-size", settings.size + "px");
+  readerScroll.style.setProperty("--reader-spacing", settings.spacing);
+  if (activeIndex >= 0) revealWord(wordSpans[activeIndex]);
+}
+function changeTypography(changes) {
+  Object.assign(settings, changes);
+  applyTypography();
+  savePreferences(settings);
+}
+font.addEventListener("change", () => changeTypography({font: font.value}));
+spacing.addEventListener("change", () => changeTypography({spacing: Number(spacing.value)}));
+smaller.addEventListener("click", () => changeTypography({size: settings.size - 2}));
+larger.addEventListener("click", () => changeTypography({size: settings.size + 2}));
+document.getElementById("type-reset").addEventListener("click", () => {
+  const {font, size, spacing} = preferences();
+  changeTypography({font, size, spacing});
+});
+applyTypography();
+
+// Keep a paused word in view as the sidebar or window changes width.
+new ResizeObserver(() => {
+  if (activeIndex >= 0) revealWord(wordSpans[activeIndex]);
+}).observe(readerScroll);
+
 sidebarToggle.addEventListener("click", () => {
   const collapsed = workspace.classList.toggle("collapsed");
+  document.getElementById("sidebar").inert = collapsed;
   sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
   sidebarToggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
 });
@@ -88,12 +140,14 @@ textInput.addEventListener("input", () => {
   charCountEl.textContent = `${text.length} chars`;
 });
 
+speedSlider.value = String(settings.speed);
 speedSlider.addEventListener("input", () => {
-  currentSpeed = Number.parseFloat(speedSlider.value);
-  speedValueEl.textContent = `${currentSpeed.toFixed(2)}×`;
-  finalAudio.playbackRate = currentSpeed;
+  settings.speed = Number(speedSlider.value);
+  savePreferences(settings);
+  speedValueEl.textContent = `${settings.speed.toFixed(2)}×`;
+  finalAudio.playbackRate = settings.speed;
 });
-speedValueEl.textContent = `${currentSpeed.toFixed(2)}×`;
+speedValueEl.textContent = `${settings.speed.toFixed(2)}×`;
 
 function setPreservesPitch(element, value) {
   element.preservesPitch = value;
@@ -110,6 +164,60 @@ async function ensureAudioContext() {
   if (sharedAudioContext.state !== "running") throw new Error(`AudioContext is ${sharedAudioContext.state}.`);
   return sharedAudioContext;
 }
+
+// Previews never replace the document, recording, or replay position.
+function stopPreview() {
+  if (preview) {
+    preview.controller.abort();
+    preview.node?.stop();
+    preview = null;
+  }
+  previewBtn.textContent = "Preview";
+  previewStatus.hidden = true;
+}
+
+previewBtn.addEventListener("click", async () => {
+  if (preview) return stopPreview();
+  if (generating || !voiceSelect.value) return;
+  finalAudio.pause();
+  const voice = voiceSelect.value;
+  const current = {controller: new AbortController()};
+  preview = current;
+  previewBtn.textContent = "Stop preview";
+  previewStatus.hidden = false;
+  previewStatus.textContent = "Preparing preview…";
+  try {
+    const context = await ensureAudioContext();
+    if (preview !== current) return;
+    let buffer = previews.get(voice);
+    if (!buffer) {
+      const response = await fetch("/api/tts", {
+        method: "POST", signal: current.controller.signal,
+        body: new URLSearchParams({voice, text: "The morning sun shines across the lake."}),
+      });
+      if (!response.ok) throw new Error("Preview unavailable");
+      buffer = await context.decodeAudioData(await response.arrayBuffer());
+      if (preview !== current) return;
+      previews.set(voice, buffer);
+    }
+    const node = context.createBufferSource();
+    node.buffer = buffer;
+    node.connect(context.destination);
+    node.onended = () => {
+      node.disconnect();
+      current.node = null;
+      if (preview === current) stopPreview();
+    };
+    previewStatus.textContent = "Previewing " + voice;
+    node.start();
+    current.node = node;
+  } catch {
+    if (preview !== current) return;
+    stopPreview();
+    previewStatus.textContent = "Could not play preview. Please try again.";
+    previewStatus.hidden = false;
+  }
+});
 
 // ---------- Reader ----------
 function renderReader(text) {
@@ -165,6 +273,10 @@ function highlightAt(seconds) {
   }
   const next = wordSpans[index];
   next.classList.add("active");
+  revealWord(next);
+}
+
+function revealWord(next) {
   const word = next.getBoundingClientRect();
   const pane = readerScroll.getBoundingClientRect();
   if (word.top < pane.top || word.bottom > pane.bottom) {
@@ -182,6 +294,7 @@ function showError(text) { formError.textContent = text; formError.hidden = fals
 function clearError() { formError.textContent = ""; formError.hidden = true; }
 function setUiGenerating(value) {
   generating = value;
+  previewBtn.disabled = value || voiceSelect.disabled;
   generateBtn.hidden = value;
   stopBtn.hidden = !value;
   textInput.disabled = value;
@@ -239,12 +352,12 @@ class StreamingPlayer {
     this.bitsPerSample = bitsPerSample;
   }
 
-  push(chunk) {
+  push(chunk, firstWord) {
     if (this.stopped) return;
     if (!this.sampleRate) throw new Error("PCM arrived before the format message.");
     // The server sends one complete PCM message per synthesis chunk.
     if (chunk.length % (this.channels * 2)) throw new Error("Incomplete PCM frame.");
-    if (chunk.length) this.schedule(chunk);
+    if (chunk.length) this.schedule(chunk, firstWord);
   }
 
   finish() {
@@ -270,7 +383,7 @@ class StreamingPlayer {
     return segment.offset + Math.max(0, Math.min(now, segment.end) - segment.start);
   }
 
-  schedule(bytes) {
+  schedule(bytes, firstWord) {
     const frameSize = this.channels * 2;
     const frames = bytes.length / frameSize;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -287,9 +400,12 @@ class StreamingPlayer {
     const source = this.audioContext.createBufferSource();
     source.buffer = buffer;
     source.connect(this.audioContext.destination);
-    const startTime = Math.max(this.audioContext.currentTime + 0.04, this.nextStartTime);
-    this.nextStartTime = startTime + buffer.duration;
-    this.segments.push({start: startTime, end: startTime + buffer.duration, offset: this.audioSecondsScheduled});
+    // The playback clock and downloaded WAV keep their original sample offsets.
+    const skip = !this.firstAudioFired && this.channels === 1
+      ? liveStartOffset(buffer.getChannelData(0), this.sampleRate, firstWord) : 0;
+    const startTime = Math.max(this.audioContext.currentTime + 0.012, this.nextStartTime);
+    this.nextStartTime = startTime + buffer.duration - skip;
+    this.segments.push({start: startTime, end: this.nextStartTime, offset: this.audioSecondsScheduled + skip});
     this.audioSecondsScheduled += buffer.duration;
     this.activeSources.add(source);
     source.addEventListener("ended", () => {
@@ -297,7 +413,7 @@ class StreamingPlayer {
       try { source.disconnect(); } catch {}
       this.maybeComplete();
     }, {once: true});
-    source.start(startTime);
+    source.start(startTime, skip);
     if (!this.firstAudioFired) {
       this.firstAudioFired = true;
       this.onFirstAudio?.();
@@ -388,6 +504,7 @@ form.addEventListener("submit", async event => {
     return;
   }
   try {
+    stopPreview();
     // Resume inside the user gesture before network work begins.
     await ensureAudioContext();
     readingVoice = voiceSelect.value;
@@ -402,6 +519,7 @@ stopBtn.addEventListener("click", () => cancelGeneration());
 
 readerLines.addEventListener("click", async event => {
   if (!source || !tail.contains(event.target) || !window.getSelection().isCollapsed) return;
+  stopPreview();
   const span = event.target.closest(".word");
   try {
     if (span && audioDone && objectUrl) {
@@ -442,6 +560,7 @@ readerLines.addEventListener("click", async event => {
 });
 
 function generate(text, resumeByte = 0) {
+  stopPreview();
   resetForNewRun();
   if (!resumeByte) readerScroll.scrollTop = 0;
   setUiGenerating(true);
@@ -486,7 +605,7 @@ function generate(text, resumeByte = 0) {
       if (typeof event.data !== "string") {
         const chunk = new Uint8Array(event.data);
         pcmChunks.push(chunk);
-        player.push(chunk);
+        player.push(chunk, timeline.starts[0]);
         return;
       }
 
@@ -508,7 +627,7 @@ function generate(text, resumeByte = 0) {
           pcmChunks.length = 0;
           objectUrl = URL.createObjectURL(blob);
           finalAudio.src = objectUrl;
-          finalAudio.playbackRate = currentSpeed;
+          finalAudio.playbackRate = settings.speed;
           setPreservesPitch(finalAudio, true);
           downloadLink.href = objectUrl;
           downloadLink.setAttribute("aria-disabled", "false");
@@ -516,7 +635,7 @@ function generate(text, resumeByte = 0) {
             if (player !== run) return;
             const elapsed = (performance.now() - startedAt) / 1000;
             const stats = [];
-            if (firstAudioAt !== null) stats.push(`first audio ${firstAudioAt.toFixed(2)}s`);
+            if (firstAudioAt !== null) stats.push(`first buffer ${firstAudioAt.toFixed(2)}s`);
             stats.push(`generated ${elapsed.toFixed(2)}s`);
             setStats(stats.join(" · "));
             timeDisplay.textContent = `0:00 / ${formatTime(finalAudio.duration)}`;
@@ -579,9 +698,10 @@ function finishRun() {
 
 // ---------- Replay controls ----------
 playBtn.addEventListener("click", async () => {
+  stopPreview();
   try {
     if (finalAudio.paused) {
-      finalAudio.playbackRate = currentSpeed;
+      finalAudio.playbackRate = settings.speed;
       await finalAudio.play();
     } else {
       finalAudio.pause();

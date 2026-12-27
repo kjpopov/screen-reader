@@ -52,3 +52,13 @@ export class WordTimeline {
     return {active: finished ? -1 : index, read: finished ? low : Math.max(0, index)};
   }
 }
+
+// Seek only in the first live buffer. Preserve 50 ms before the earlier of
+// the native word boundary and the first signal above eight PCM16 counts.
+export function liveStartOffset(samples, rate, firstWord) {
+  if (!(firstWord > 0)) return 0;
+  const onset = samples.findIndex(s => Math.abs(s) > 8 / 32768);
+  if (onset < 0) return 0;
+  const boundary = Math.min(Math.floor(firstWord * rate), onset);
+  return Math.min(0.5, Math.max(0, boundary - Math.ceil(rate * 0.05)) / rate);
+}
