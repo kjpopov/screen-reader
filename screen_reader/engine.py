@@ -3,23 +3,19 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-import sys
 import threading
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from pathlib import Path
 
+import kittencpp
 import numpy as np
 
 from .errors import ModelUnavailable, Overloaded, SynthesisFailed, ValidationError
-from .text import wrap_words
 
 log = logging.getLogger(__name__)
 
-VOICES = ("juno", "mira")
-DEFAULT_VOICE = "juno"
 SAMPLE_RATE = 24000
 CHANNELS = 1
 BITS_PER_SAMPLE = 16
@@ -39,20 +35,19 @@ def pcm16_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
     return buffer.getvalue()
 
 
-MAX_PIECE_CHARS = 200
-
-MSG_MODEL_UNAVAILABLE = "Speech model unavailable."
-MSG_SYNTHESIS_FAILED = "Speech synthesis failed."
 MSG_OVERLOADED = "Server is busy. Please try again shortly."
 
 
-class Admission:
-    """Bound the number of requests waiting for or using a synthesis worker."""
+class KittenEngine:
+    """Serialize synthesis on one worker and bound the number of waiting requests."""
 
-    def __init__(self, max_requests: int, queue_timeout: float):
+    def __init__(self, model_dir: str, max_requests: int, queue_timeout: float):
         self.max_requests = max_requests
         self.queue_timeout = queue_timeout
         self._active = 0
+        self.model_dir = model_dir
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kitten")
+        self._model = None
 
     @contextmanager
     def admit(self):
@@ -65,102 +60,76 @@ class Admission:
         finally:
             self._active -= 1
 
-
-class WoofEngine(Admission):
-    """Runs Underdog Woof in-process.
-
-    The model is pure numpy and blocks for seconds, so synthesis happens on a
-    single worker thread (Woof also shares one global RNG, so it must not run
-    concurrently). Each voice is loaded lazily on first use.
-
-    Admission is bounded: `admit()` limits the number of requests that may be
-    waiting for or using the worker, and jobs that sit in the queue longer than
-    `queue_timeout` are dropped without running.
-    """
-
-    voices = VOICES
-    default_voice = DEFAULT_VOICE
-
-    def __init__(self, model_dir: Path, max_requests: int = 4, queue_timeout: float = 120.0):
-        super().__init__(max_requests, queue_timeout)
-        self.model_dir = model_dir
-        self._models: dict[str, object] = {}
-        self._load_lock = threading.Lock()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="woof")
-
-    def _load(self, voice: str):
-        with self._load_lock:
-            model = self._models.get(voice)
-            if model is not None:
-                return model
-
-            weights = self.model_dir / "woof_int8.npz"
-            if not weights.is_file():
-                log.error(
-                    "Underdog Woof weights not found at %s. Download them with: "
-                    "hf download ConwayResearch/Underdog-Woof --local-dir %s",
-                    weights,
-                    self.model_dir,
-                )
-                raise ModelUnavailable(MSG_MODEL_UNAVAILABLE)
-
-            if str(self.model_dir) not in sys.path:
-                sys.path.insert(0, str(self.model_dir))
-            try:
-                from underdog_woof import Woof
-            except ImportError as exc:
-                log.error("Could not import underdog_woof from %s: %s", self.model_dir, exc)
-                raise ModelUnavailable(MSG_MODEL_UNAVAILABLE) from exc
-
-            log.info("Loading Underdog Woof voice %s from %s", voice, self.model_dir)
-            try:
-                model = Woof(weights=str(weights), voice=voice)
-            except Exception as exc:
-                log.exception("Could not load Underdog Woof voice %s", voice)
-                raise ModelUnavailable(MSG_MODEL_UNAVAILABLE) from exc
-            self._models[voice] = model
-            return model
-
-    @staticmethod
-    def _model_inputs(model, text: str) -> list[str]:
-        """Return the strings to feed the model.
-
-        Woof normalizes and splits text itself but has no hard fallback for long
-        runs without punctuation, which overflow its context window. When any
-        normalized piece is too long, re-wrap it on whitespace.
-        """
-        norm = getattr(model, "norm", None)
-        normalized = norm(text) if norm is not None else text
+    def open(self):
         try:
-            from underdog_woof.textsplit import split_text
-            pieces = split_text(normalized) or [normalized]
-        except ImportError:
-            pieces = [normalized]
-        if all(len(piece) <= MAX_PIECE_CHARS for piece in pieces):
-            return [text]
-        inputs: list[str] = []
-        for piece in pieces:
-            inputs.extend(wrap_words(piece, MAX_PIECE_CHARS) if len(piece) > MAX_PIECE_CHARS else [piece])
-        return inputs
-
-    def _synthesize(self, text: str, voice: str, deadline: float) -> bytes:
-        if time.monotonic() > deadline:
-            raise Overloaded(MSG_OVERLOADED)
-        model = self._load(voice)
-        try:
-            audio = [model(chunk) for chunk in self._model_inputs(model, text)]
-            return float_to_pcm16(audio[0] if len(audio) == 1 else np.concatenate(audio))
+            self._model = kittencpp.Engine(self.model_dir)
+            self.voices = self._model.voices
+            if not self.voices or self._model.sample_rate != SAMPLE_RATE:
+                raise ValueError("Incompatible Kitten voice pack or sample rate")
+            self.default_voice = (
+                "eleanor" if "eleanor" in self.voices else self.voices[0]
+            )
         except Exception as exc:
-            log.exception("Underdog Woof synthesis failed")
-            raise SynthesisFailed(MSG_SYNTHESIS_FAILED) from exc
+            raise ModelUnavailable(
+                "Speech model unavailable. Check the kittencpp wheel and Mini bundle."
+            ) from exc
 
-    async def synthesize(self, text: str, voice: str = DEFAULT_VOICE) -> bytes:
-        """Return 16-bit mono PCM at SAMPLE_RATE for `text`."""
-        if voice not in VOICES:
-            raise ValidationError(f"Unknown voice {voice!r}. Choose one of: {', '.join(VOICES)}.")
-        deadline = time.monotonic() + self.queue_timeout
+    async def stream(self, text, voice, resume_byte, consume):
+        """Bridge a blocking native callback to an async PCM consumer, one chunk at a time."""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._synthesize, text, voice, deadline)
+        request = kittencpp.Request()
+        deadline = time.monotonic() + self.queue_timeout
+        stopped = threading.Event()
+        ready = threading.Event()
+        chunks = asyncio.Queue(maxsize=1)
 
-    def close(self) -> None:
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        def receive(chunk):
+            pcm = float_to_pcm16(np.asarray(chunk.samples))
+            ready.clear()
+            if stopped.is_set():
+                return
+            loop.call_soon_threadsafe(chunks.put_nowait, (chunk, pcm))
+            # Do not let the worker generate unbounded audio for a slow socket.
+            ready.wait()
+
+        def produce():
+            if time.monotonic() > deadline:
+                raise Overloaded(MSG_OVERLOADED)
+            try:
+                self._model.stream(
+                    text, voice, receive, request=request, resume_byte=resume_byte
+                )
+            except Exception as exc:
+                if not stopped.is_set():
+                    log.warning("Kitten synthesis failed: %s", type(exc).__name__)
+                    raise SynthesisFailed("Speech synthesis failed.") from exc
+
+        job = loop.run_in_executor(self._executor, produce)
+
+        def finished(_):
+            if not stopped.is_set():
+                chunks.put_nowait(None)
+
+        job.add_done_callback(finished)
+        delivered = False
+        try:
+            while (item := await chunks.get()) is not None:
+                await consume(*item)
+                delivered = True
+                ready.set()
+            await job
+            if not delivered:
+                raise ValidationError("No speech at the selected position.")
+        finally:
+            stopped.set()
+            if not job.done():
+                request.cancel()
+                ready.set()
+                job.cancel()
+            elif not job.cancelled():
+                job.exception()  # Observe concurrent failures even on disconnect.
+
+    def close(self):
+        self._executor.shutdown(wait=True, cancel_futures=True)
+        if self._model is not None:
+            self._model.close()

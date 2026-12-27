@@ -42,7 +42,6 @@ let sharedAudioContext = null;
 let objectUrl = null;
 let generating = false;
 let cancelled = false;
-let protocolDone = false;
 let audioDone = false;
 let failed = false;
 let highlightFrame = null;
@@ -58,12 +57,6 @@ async function loadVoices() {
     const response = await fetch("/api/voices");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    if (data.backend === "kitten") {
-      const credit = document.getElementById("voice-credit");
-      credit.href = "https://github.com/kjpopov/kittencpp";
-      credit.textContent = "Voice by kittencpp";
-      readerEmpty.lastElementChild.textContent = "click a word in the reader to play from there";
-    }
     voiceSelect.replaceChildren();
     for (const voice of data.voices || []) {
       const option = document.createElement("option");
@@ -119,42 +112,19 @@ async function ensureAudioContext() {
 }
 
 // ---------- Reader ----------
-function renderReader(text, native = false) {
+function renderReader(text) {
   readerLines.replaceChildren();
   wordSpans = [];
   activeIndex = -1;
   readCount = 0;
-  source = native ? new SourceText(text) : null;
-  tail = null;
+  source = new SourceText(text);
   readerEmpty.style.display = "none";
   readerLines.classList.add("visible");
-  if (native) {
-    tail = document.createElement("div");
-    tail.className = "line-content source-text";
-    tail.title = "Click to read from here";
-    tail.textContent = text;
-    readerLines.append(tail);
-    return;
-  }
-  const paragraphs = text.split(/\n+/).map(value => value.trim()).filter(Boolean);
-  paragraphs.forEach((paragraph, index) => {
-    const row = document.createElement("div");
-    row.className = "reader-line";
-    const gutter = document.createElement("span");
-    gutter.className = "line-num";
-    gutter.textContent = String(index + 1);
-    const content = document.createElement("span");
-    content.className = "line-content";
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const span = document.createElement("span");
-      span.className = "word";
-      span.textContent = word;
-      content.append(span, document.createTextNode(" "));
-      wordSpans.push(span);
-    }
-    row.append(gutter, content);
-    readerLines.appendChild(row);
-  });
+  tail = document.createElement("div");
+  tail.className = "source-text";
+  tail.title = "Click to read from here";
+  tail.textContent = text;
+  readerLines.append(tail);
 }
 
 // Keep unspoken Markdown as text nodes. Each chunk replaces only the remaining suffix.
@@ -397,7 +367,6 @@ function resetForNewRun() {
   timeline = new WordTimeline();
   scrubbing = false;
   cancelled = false;
-  protocolDone = false;
   audioDone = false;
   failed = false;
   playBtn.disabled = true;
@@ -525,15 +494,12 @@ function generate(text, resumeByte = 0) {
       switch (message.type) {
         case "format":
           format = message;
-          renderReader(text, message.backend === "kitten");
+          renderReader(text);
           player.setFormat(Number(message.sampleRate), Number(message.channels), Number(message.bitsPerSample));
           break;
         case "chunk":
           appendWords(message.words);
           timeline.appendChunk(message, format.sampleRate);
-          break;
-        case "sentence":
-          timeline.append(message);
           break;
         case "audio_done": {
           audioDone = true;
@@ -559,15 +525,7 @@ function generate(text, resumeByte = 0) {
           player.finish();
           break;
         }
-        case "alignment":
-          if (Array.isArray(message.words)) timeline.align(message.words);
-          if (!generating && finalAudio.paused && finalAudio.currentTime > 0) updateReplayHighlight();
-          break;
-        case "alignment_error":
-          console.info("Forced alignment unavailable:", message.message);
-          break;
         case "done":
-          protocolDone = true;
           break;
         case "error":
           failRun(message.message || "The server reported an error.");
@@ -581,13 +539,11 @@ function generate(text, resumeByte = 0) {
     }
   });
 
-  socket.addEventListener("close", event => {
+  socket.addEventListener("close", () => {
     if (ws !== socket) return;
     ws = null;
-    console.debug("WebSocket closed", {code: event.code, wasClean: event.wasClean, protocolDone, audioDone});
-    // After audio_done only optional alignment remains. Losing it must not
-    // interrupt scheduled playback or an active replay highlight.
-    if (cancelled || failed || protocolDone || audioDone) return;
+    // The complete recording can keep playing after the socket closes.
+    if (audioDone) return;
     failRun("Connection closed before the server completed the request.");
   });
 }
@@ -595,7 +551,6 @@ function generate(text, resumeByte = 0) {
 function failRun(message) {
   if (failed) return;
   failed = true;
-  protocolDone = true;
   stopHighlight();
   player?.stop();
   closeSocket();
@@ -606,7 +561,6 @@ function failRun(message) {
 
 function cancelGeneration() {
   cancelled = true;
-  protocolDone = true;
   closeSocket();
   stopHighlight();
   player?.stop();

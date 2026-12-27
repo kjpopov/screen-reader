@@ -9,11 +9,9 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .alignment import AlignmentRunner
 from .api import router
 from .config import Settings
-from .engine import WoofEngine
-from .kitten import KittenEngine
+from .engine import KittenEngine
 
 
 def configure_logging() -> None:
@@ -30,20 +28,13 @@ def configure_logging() -> None:
 
     logging.basicConfig(
         level=log_level,
-        format=(
-            "%(asctime)s "
-            "%(levelname)s "
-            "%(name)s "
-            "%(message)s"
-        ),
+        format=("%(asctime)s %(levelname)s %(name)s %(message)s"),
     )
 
     # Uvicorn may configure the root logger before importing the application.
     # Setting the package logger explicitly ensures LOG_LEVEL also applies to
     # screen_reader.engine, screen_reader.api, and related modules.
-    logging.getLogger("screen_reader").setLevel(
-        log_level
-    )
+    logging.getLogger("screen_reader").setLevel(log_level)
 
 
 def create_app(
@@ -53,23 +44,18 @@ def create_app(
 
     settings = settings or Settings.from_env()
 
-    limits = (settings.max_concurrent_requests, settings.queue_timeout_seconds)
-    if settings.tts_backend == "kitten":
-        engine = KittenEngine(settings.kitten_model_dir, *limits)
-    elif settings.tts_backend == "woof":
-        engine = WoofEngine(settings.woof_model_dir, *limits)
-    else:
-        raise ValueError("TTS_BACKEND must be woof or kitten")
-    aligner = AlignmentRunner()
+    engine = KittenEngine(
+        settings.kitten_model_dir,
+        settings.max_concurrent_requests,
+        settings.queue_timeout_seconds,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         try:
-            if isinstance(engine, KittenEngine):
-                await asyncio.to_thread(engine.open)
+            await asyncio.to_thread(engine.open)
             yield
         finally:
-            aligner.close()
             await asyncio.to_thread(engine.close)
 
     app = FastAPI(
@@ -79,7 +65,6 @@ def create_app(
 
     app.state.settings = settings
     app.state.engine = engine
-    app.state.aligner = aligner
 
     app.include_router(
         router,
@@ -97,9 +82,7 @@ def create_app(
 
         @app.get("/")
         async def index() -> FileResponse:
-            return FileResponse(
-                settings.static_dir / "index.html"
-            )
+            return FileResponse(settings.static_dir / "index.html")
 
     return app
 

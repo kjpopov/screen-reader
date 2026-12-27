@@ -1,152 +1,52 @@
 # Screen Reader
 
-Read English text aloud locally with [Underdog Woof](https://huggingface.co/ConwayResearch/Underdog-Woof)
-(default) or [kittencpp](https://github.com/kjpopov/kittencpp) (opt-in).
-Paste text, pick a voice, and watch it highlight word-by-word in a large-font
-reading pane while it's read aloud — with a downloadable WAV once it's done.
+Read English text and Markdown aloud locally with [kittencpp](https://github.com/kjpopov/kittencpp). Paste a document, choose a voice and select **Generate & read**. The reader highlights the original text using model timings, including phrases like `$12.50` and `3.5 kg`.
 
-## How word-follow sync works
+- Click a word in a completed recording to replay from there without generating new audio.
+- Click during generation or before the start of a resumed recording to stop and read from that position. **Download** saves the current recording, which then contains only the selected suffix.
+- The speed slider adjusts replay. Live speech plays at the voice’s natural speed.
 
-**Kitten** reads the original Markdown as one document. Its word timings come
-from the model, so neither PyTorch nor the alignment worker is needed. Click
-a word to play from there. A completed recording replays from memory. Jumping
-during synthesis or before the start of a resumed recording cancels the old
-request and creates a new recording from the selection. Download saves the
-current recording, which in that case contains only the selected suffix.
+## Run locally
 
-Woof doesn't return word-level timestamps. This app compensates with two layers, both driven over a WebSocket
-(`/api/tts/ws`) instead of a plain HTTP stream:
+Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). You need the **kittencpp 0.1.0 platform wheel** and a **verified Mini English model bundle**. The wheel includes the native engine and ONNX Runtime. The model stays separate so you can reuse it across environments.
 
-1. **Live estimates.** For each sentence the server detects speech in 20 ms
-   windows and distributes words across it by length, allowing extra time for
-   digits. Silence and longer pauses stay in the audio. The `sentence` message
-   includes `wordStarts` in seconds relative to that sentence and `wordStart`,
-   the first word's zero-based index in the original text.
-2. **Optional forced alignment.** After generation, `torchaudio`'s `MMS_FA`
-   aligner can refine the timings for words it recognizes. If alignment fails
-   or is disabled, the estimates remain available.
+To build both, follow the [kittencpp prerequisites](https://github.com/kjpopov/kittencpp/blob/main/docs/build.md#prerequisites) and run `./check.sh wheel` in that checkout. Use the exact wheel path it prints. The example assumes sibling `screen-reader` and `kittencpp` directories and Apple Silicon (macOS 14+). On Linux x86-64 (glibc 2.39+), use the corresponding `manylinux` wheel.
 
-Live playback, replay and seeking use the same word timings. The highlight
-follows the playback clock, so it waits during buffering and tracks changes
-in replay speed.
+From `screen-reader`, in a fresh environment:
 
-## Setup
-
-### Kitten (optional)
-
-Use Python 3.10+ on Apple Silicon (macOS 14+) or Linux x86-64 (glibc 2.39+).
-Follow the [kittencpp wheel guide](https://github.com/kjpopov/kittencpp/blob/main/docs/python.md)
-to build the platform wheel and verified Mini English bundle with `./check.sh wheel`.
-From this repository, in an activated virtual environment:
-
-```bash
-python -m pip install -r requirements.txt
-# Use the exact wheel path printed by the build. Example for a sibling checkout on Apple Silicon:
-python -m pip install --no-deps ../kittencpp/build-check/dist/kittencpp-0.1.0-py3-none-macosx_14_0_arm64.whl
-TTS_BACKEND=kitten KITTEN_MODEL_DIR=../kittencpp/build-check/model uvicorn server:app --port 7860
+```sh
+wheel=../kittencpp/build-check/dist/kittencpp-0.1.0-py3-none-macosx_14_0_arm64.whl
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python "$wheel" -r requirements.txt
+KITTEN_MODEL_DIR=../kittencpp/build-check/model .venv/bin/uvicorn server:app --host 127.0.0.1 --port 7860
 ```
 
-Open **http://localhost:7860**. The server verifies the model at startup and
-offers its installed voices (Mini: 11, default `eleanor`). Omit `KITTEN_MODEL_DIR`
-to use kittencpp's `@mini` account cache. Keep the bundle in a private directory
-and leave it unchanged while in use. Kitten ignores `ALIGNMENT_ENABLED`.
+Open **http://127.0.0.1:7860**. The server verifies and loads the model at startup. If the bundle is already in the [account cache](https://github.com/kjpopov/kittencpp/blob/main/docs/build.md#offline-model-discovery), omit `KITTEN_MODEL_DIR`.
 
-`POST /api/tts` still returns a 24 kHz mono WAV. With Kitten, `/api/voices`
-and the WebSocket `format` message include `backend: "kitten"`. Send `text`,
-optional `voice` and optional `resumeByte` (UTF-8 byte offset) to `/api/tts/ws`.
-Each `chunk` message precedes one binary PCM16 block. Its `words` use half-open
-`beginByte`/`endByte` ranges in the full input and `beginSample`/`endSample`
-ranges in that block. Add `sampleOffset` for positions in the recording. The
-server sends `audio_done` and `done` when finished. Closing the socket stops
-the request. The browser displays Markdown as text.
+## Configuration
 
-### Woof (default)
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KITTEN_MODEL_DIR` | Account cache | Directory containing the verified Mini bundle |
+| `MAX_TEXT_CHARS` | `20000` | Maximum document length; the native limit is also 1 MiB of UTF-8 |
+| `MAX_CONCURRENT_REQUESTS` | `4` | Total active and queued requests on one synthesis worker |
+| `QUEUE_TIMEOUT_SECONDS` | `120` | Maximum wait before the worker starts a request |
+| `LOG_LEVEL` | `INFO` | Application log level |
 
-```bash
-cd screen-reader
+## API
 
-# Create and activate a virtual environment (Python 3.12 recommended; 3.13 works)
-python3.12 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+- `GET /api/voices` lists installed voices and the default (Eleanor when available).
+- `POST /api/tts` accepts form fields `text` and optional `voice` and returns a 24 kHz mono PCM16 WAV.
+- `WS /api/tts/ws` accepts one JSON object with `text`, optional `voice` and optional `resumeByte` (a UTF-8 byte offset into the original document). Close the socket to cancel.
 
-# Upgrade pip first, before installing the requirements
-python -m pip install --upgrade pip
-
-pip install -r requirements.txt
-pip install huggingface_hub   # provides the `hf` CLI
-
-# Download the model (~41 MB, both voices) next to the app
-hf download ConwayResearch/Underdog-Woof --local-dir underdog-woof
-
-uvicorn server:app --port 7860 --reload
-```
-
-Then open **http://localhost:7860**.
-
-Woof runs inside the server process (no separate TTS server). If the model lives
-elsewhere, point the app at it:
-
-```bash
-WOOF_MODEL_DIR=~/models/underdog-woof uvicorn server:app --port 7860
-```
-
-Other settings (environment variables): `MAX_TEXT_CHARS` (default 20000),
-`MAX_CONCURRENT_REQUESTS` (default 4; extra requests get HTTP 429 / a WebSocket
-error), `QUEUE_TIMEOUT_SECONDS` (default 120), and the alignment settings below.
-
-Voices are `juno` (default, faster) and `mira` (more accurate, slower). Each is
-loaded on first use. Voice cloning is not supported by Woof, so the app offers
-only these two voices.
-
-### Woof license
-
-Underdog Woof is free for **non-commercial** use with credit; commercial use
-needs a license from Underdog (license@conway.tech). You may not use its audio to
-train other speech models. See the
-[model license](https://huggingface.co/ConwayResearch/Underdog-Woof/blob/main/LICENSE).
-The UI shows "Voice by Underdog Woof" linked to underdog.ai, as the license requires.
-
-### About the forced-alignment dependency
-
-Alignment is **off by default**. To install `torch` and `torchaudio` and enable it:
-
-```bash
-python -m pip install -e '.[alignment]'
-ALIGNMENT_ENABLED=1 uvicorn server:app --port 7860
-```
-
-`ALIGNMENT_TIMEOUT_SECONDS` (default 180) limits each job. On timeout the server
-terminates the alignment worker.
-
-- **First run downloads ~1.2GB** (the `MMS_FA` model), cached by torch
-  afterward. Runs on CPU fine, just takes a few seconds per generation.
-- **Non-English text** gets a lightweight ASCII-folding pass (é→e, ñ→n,
-  etc.) instead of proper [uroman](https://github.com/isi-nlp/uroman)
-  romanization, since `MMS_FA` expects Latin-script input. This is good
-  enough for accented French/German/Spanish/Italian/Portuguese text but
-  isn't a full romanizer — a real uroman pass would improve accuracy
-  further if this matters for your use case.
-- **Unmatched words** (such as numbers) use estimated timings between
-  neighboring matches.
+The stream starts with `format`. Each `chunk` message precedes one binary PCM16 little-endian message. Word ranges `[beginByte, endByte)` refer to the original UTF-8 text. Add the chunk’s `sampleOffset` to `[beginSample, endSample)` for positions in the current recording. A resumed recording starts at sample zero. The server sends `audio_done` and `done` on success, or `error` on failure.
 
 ## Tests
 
-The browser timeline tests use Node.js's built-in test runner (Node 20+).
+Use the same wheel as above and Node.js 20+. The Python tests use a fake model and run without model weights.
 
-```bash
-python -m pip install -e '.[test]'
-python -m pytest -q
-node --test tests/*.test.mjs
+```sh
+uv pip install --python .venv/bin/python "$wheel" -e '.[test]'
+.venv/bin/python -m pytest -q
+node --test tests/*.mjs
 ```
-
-## Notes
-
-- Woof is English-only and has two built-in voices; voice cloning and
-  custom voice URLs are not supported.
-- Synthesis runs on a single worker thread inside the server (Woof shares a
-  global RNG), so concurrent requests are queued.
-- Nothing is persisted server-side; the generated audio only exists as an
-  in-memory Blob in the browser until you hit download.
-- The reading-speed slider adjusts *replay* speed only, using the browser's
-  `preservesPitch` so speeding up doesn't turn the voice into a chipmunk.
-  Live playback always runs at the voice's natural pace.
