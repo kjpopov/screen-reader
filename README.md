@@ -1,11 +1,18 @@
 # Screen Reader
 
-A screen reader front end for [Underdog Woof](https://huggingface.co/ConwayResearch/Underdog-Woof),
-a small English TTS model that runs on CPU with numpy only.
+Read English text aloud locally with [Underdog Woof](https://huggingface.co/ConwayResearch/Underdog-Woof)
+(default) or [kittencpp](https://github.com/kjpopov/kittencpp) (opt-in).
 Paste text, pick a voice, and watch it highlight word-by-word in a large-font
 reading pane while it's read aloud — with a downloadable WAV once it's done.
 
 ## How word-follow sync works
+
+**Kitten** reads the original Markdown as one document. Its word timings come
+from the model, so neither PyTorch nor the alignment worker is needed. Click
+a word to play from there. A completed recording replays from memory. Jumping
+during synthesis or before the start of a resumed recording cancels the old
+request and creates a new recording from the selection. Download saves the
+current recording, which in that case contains only the selected suffix.
 
 Woof doesn't return word-level timestamps. This app compensates with two layers, both driven over a WebSocket
 (`/api/tts/ws`) instead of a plain HTTP stream:
@@ -24,6 +31,36 @@ follows the playback clock, so it waits during buffering and tracks changes
 in replay speed.
 
 ## Setup
+
+### Kitten (optional)
+
+Use Python 3.10+ on Apple Silicon (macOS 14+) or Linux x86-64 (glibc 2.39+).
+Follow the [kittencpp wheel guide](https://github.com/kjpopov/kittencpp/blob/main/docs/python.md)
+to build the platform wheel and verified Mini English bundle with `./check.sh wheel`.
+From this repository, in an activated virtual environment:
+
+```bash
+python -m pip install -r requirements.txt
+# Use the exact wheel path printed by the build. Example for a sibling checkout on Apple Silicon:
+python -m pip install --no-deps ../kittencpp/build-check/dist/kittencpp-0.1.0-py3-none-macosx_14_0_arm64.whl
+TTS_BACKEND=kitten KITTEN_MODEL_DIR=../kittencpp/build-check/model uvicorn server:app --port 7860
+```
+
+Open **http://localhost:7860**. The server verifies the model at startup and
+offers its installed voices (Mini: 11, default `eleanor`). Omit `KITTEN_MODEL_DIR`
+to use kittencpp's `@mini` account cache. Keep the bundle in a private directory
+and leave it unchanged while in use. Kitten ignores `ALIGNMENT_ENABLED`.
+
+`POST /api/tts` still returns a 24 kHz mono WAV. With Kitten, `/api/voices`
+and the WebSocket `format` message include `backend: "kitten"`. Send `text`,
+optional `voice` and optional `resumeByte` (UTF-8 byte offset) to `/api/tts/ws`.
+Each `chunk` message precedes one binary PCM16 block. Its `words` use half-open
+`beginByte`/`endByte` ranges in the full input and `beginSample`/`endSample`
+ranges in that block. Add `sampleOffset` for positions in the recording. The
+server sends `audio_done` and `done` when finished. Closing the socket stops
+the request. The browser displays Markdown as text.
+
+### Woof (default)
 
 ```bash
 cd screen-reader
@@ -61,7 +98,7 @@ Voices are `juno` (default, faster) and `mira` (more accurate, slower). Each is
 loaded on first use. Voice cloning is not supported by Woof, so the app offers
 only these two voices.
 
-### License
+### Woof license
 
 Underdog Woof is free for **non-commercial** use with credit; commercial use
 needs a license from Underdog (license@conway.tech). You may not use its audio to
@@ -99,7 +136,7 @@ The browser timeline tests use Node.js's built-in test runner (Node 20+).
 ```bash
 python -m pip install -e '.[test]'
 python -m pytest -q
-node --test tests/timeline.test.mjs
+node --test tests/*.test.mjs
 ```
 
 ## Notes

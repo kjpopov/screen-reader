@@ -421,6 +421,9 @@ input#speed-slider::-moz-range-thumb {
   transition: color var(--transition);
 }
 
+.source-text { white-space: pre-wrap; cursor: pointer; }
+.source-text .word:hover { text-decoration: underline; }
+
 .word.active {
   background: var(--pink);
   color: #1c1d17;

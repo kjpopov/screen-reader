@@ -46,26 +46,13 @@ MSG_SYNTHESIS_FAILED = "Speech synthesis failed."
 MSG_OVERLOADED = "Server is busy. Please try again shortly."
 
 
-class WoofEngine:
-    """Runs Underdog Woof in-process.
+class Admission:
+    """Bound the number of requests waiting for or using a synthesis worker."""
 
-    The model is pure numpy and blocks for seconds, so synthesis happens on a
-    single worker thread (Woof also shares one global RNG, so it must not run
-    concurrently). Each voice is loaded lazily on first use.
-
-    Admission is bounded: `admit()` limits the number of requests that may be
-    waiting for or using the worker, and jobs that sit in the queue longer than
-    `queue_timeout` are dropped without running.
-    """
-
-    def __init__(self, model_dir: Path, max_requests: int = 4, queue_timeout: float = 120.0):
-        self.model_dir = model_dir
+    def __init__(self, max_requests: int, queue_timeout: float):
         self.max_requests = max_requests
         self.queue_timeout = queue_timeout
         self._active = 0
-        self._models: dict[str, object] = {}
-        self._load_lock = threading.Lock()
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="woof")
 
     @contextmanager
     def admit(self):
@@ -77,6 +64,29 @@ class WoofEngine:
             yield
         finally:
             self._active -= 1
+
+
+class WoofEngine(Admission):
+    """Runs Underdog Woof in-process.
+
+    The model is pure numpy and blocks for seconds, so synthesis happens on a
+    single worker thread (Woof also shares one global RNG, so it must not run
+    concurrently). Each voice is loaded lazily on first use.
+
+    Admission is bounded: `admit()` limits the number of requests that may be
+    waiting for or using the worker, and jobs that sit in the queue longer than
+    `queue_timeout` are dropped without running.
+    """
+
+    voices = VOICES
+    default_voice = DEFAULT_VOICE
+
+    def __init__(self, model_dir: Path, max_requests: int = 4, queue_timeout: float = 120.0):
+        super().__init__(max_requests, queue_timeout)
+        self.model_dir = model_dir
+        self._models: dict[str, object] = {}
+        self._load_lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="woof")
 
     def _load(self, voice: str):
         with self._load_lock:

@@ -24,9 +24,12 @@ class Settings:
     alignment_timeout_seconds: float
     max_concurrent_requests: int = 4
     queue_timeout_seconds: float = 120.0
+    tts_backend: str = "woof"
+    kitten_model_dir: str = "@mini"
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
+        bundle = os.getenv("KITTEN_MODEL_DIR")
         return cls(
             base_dir=PACKAGE_DIR.parent,
             static_dir=PACKAGE_DIR / "static",
@@ -38,4 +41,6 @@ class Settings:
             alignment_timeout_seconds=float(os.getenv("ALIGNMENT_TIMEOUT_SECONDS", "180")),
             max_concurrent_requests=int(os.getenv("MAX_CONCURRENT_REQUESTS", "4")),
             queue_timeout_seconds=float(os.getenv("QUEUE_TIMEOUT_SECONDS", "120")),
+            tts_backend=os.getenv("TTS_BACKEND", "woof").strip().lower(),
+            kitten_model_dir=f"@mini:{Path(bundle).expanduser().resolve()}" if bundle else "@mini",
         )
