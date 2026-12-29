@@ -20,7 +20,7 @@ Use **Python 3.10–3.15** and [uv](https://docs.astral.sh/uv/getting-started/in
 git clone https://github.com/kjpopov/screen-reader.git
 cd screen-reader
 uv venv --python 3.12 .venv
-uv pip install -r requirements.txt
+uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
 ### 2. Prepare the English voices once
@@ -64,10 +64,10 @@ The stream starts with `format`. Each `chunk` message precedes one binary PCM16 
 
 ## Development
 
-Use Node.js 26 and the Python environment from step 1. Tests use a simulated speech model, so you can run them without downloading voices.
+Use Node.js 26.7 or later and the Python environment from step 1. Tests use a simulated speech model, so you can run them without downloading voices.
 
 ```sh
-uv pip install -e '.[test]'
+uv pip install --python .venv/bin/python -e '.[test]'
 .venv/bin/python -m pytest -q
 node --test tests/*.test.mjs
 ```
@@ -75,7 +75,7 @@ node --test tests/*.test.mjs
 For coverage, install Chrome and run:
 
 ```sh
-uv pip install -e '.[test,coverage]'
+uv pip install --python .venv/bin/python -e '.[test,coverage]'
 .venv/bin/python tests/check_coverage.py
 ```
 
