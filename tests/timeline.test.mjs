@@ -45,3 +45,14 @@ test('live startup keeps 50 ms before a quiet onset and preserves the original s
   samples[20000] = 0.7;
   assert.equal(liveStartOffset(samples, 24000, 0.9), 0.5);
 });
+
+test('live onset ignores exactly eight PCM16 counts of either sign', () => {
+  for (const scale of [1 / 32767, -1 / 32768]) {
+    const samples = new Float32Array(24000);
+    samples[0] = 8 * scale;
+    samples[7200] = 9 * scale;
+    assert.equal(liveStartOffset(samples, 24000, 0.4), 0.25);
+    samples[0] = 9 * scale;
+    assert.equal(liveStartOffset(samples, 24000, 0.4), 0);
+  }
+});
