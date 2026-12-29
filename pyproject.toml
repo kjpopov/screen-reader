@@ -1,13 +1,18 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "screen-reader"
 version = "0.1.0"
+description = "Read English text and Markdown aloud locally with synchronized word highlighting."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-*"]
 requires-python = ">=3.10"
 dependencies = [
-    "kittencpp==0.1.0",
+    "kittencpp @ https://github.com/kjpopov/kittencpp/releases/download/v0.1.1/kittencpp-0.1.1-py3-none-macosx_14_0_arm64.whl#sha256=acb00dc05c8b540e973857dc204ae21aa8bebfe6925a6f16554d7b64f66175a7 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "kittencpp @ https://github.com/kjpopov/kittencpp/releases/download/v0.1.1/kittencpp-0.1.1-py3-none-manylinux_2_39_x86_64.whl#sha256=cc07a31d2e5615d86fbe462ff3e824e8d046d56ac0fcf918720f9fb553593d0e ; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "fastapi==0.162.5; python_version == '3.10'",
     "fastapi==0.168.4; python_version >= '3.11'",
     "uvicorn[standard]==0.54.0; python_version == '3.10'",
@@ -20,6 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+coverage = ["coverage==7.18.1", "playwright==1.66.1"]
 test = [
     "pytest==9.2.0",
     "httpx2==2.14.0; python_version == '3.10'",
