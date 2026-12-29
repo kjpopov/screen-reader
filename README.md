@@ -64,13 +64,22 @@ The stream starts with `format`. Each `chunk` message precedes one binary PCM16 
 
 ## Development
 
-Use Node.js 24 and the Python environment from step 1. Tests use a simulated speech model, so you can run them without downloading voices.
+Use Node.js 26 and the Python environment from step 1. Tests use a simulated speech model, so you can run them without downloading voices.
 
 ```sh
 uv pip install -e '.[test]'
 .venv/bin/python -m pytest -q
-node --test tests/*.mjs
+node --test tests/*.test.mjs
 ```
+
+For coverage, install Chrome and run:
+
+```sh
+uv pip install -e '.[test,coverage]'
+.venv/bin/python tests/check_coverage.py
+```
+
+The browser test plays simulated speech offline. It checks highlighting, seeking, cancellation, replay and the downloaded WAV. Set `BROWSER_CHANNEL=msedge` to use Edge instead of Chrome. Python and JavaScript must each reach 80% line coverage. On pull requests, neither may drop more than five percentage points from the base commit. To compare locally, pass the path to a base checkout as the script’s argument.
 
 [GitHub Actions](https://github.com/kjpopov/screen-reader/actions/workflows/ci.yml) runs Python and JavaScript tests, Ruff, actionlint and CodeQL, then installs the built wheel in a clean environment. The `CI passed` check summarizes these jobs. Successful pushes to `main` also provide a reader wheel and `SHA256SUMS` for 14 days. The model is distributed separately.
 

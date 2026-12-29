@@ -54,10 +54,45 @@ jobs:
           version: '0.13.5'
           enable-cache: false
       - run: node --check screen_reader/static/app.js
-      - run: node --test tests/*.mjs
+      - run: node --test tests/*.test.mjs
       - run: uvx ruff@0.17.8 check .
       - run: uvx ruff@0.17.8 format --check .
       - run: uvx --from actionlint-py==1.7.12.25 actionlint
+
+  coverage:
+    name: Line coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          path: baseline
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.5'
+          enable-cache: false
+      - name: Check Python and JavaScript coverage
+        working-directory: candidate
+        run: |
+          uv venv --python 3.12 ../coverage-env
+          python=../coverage-env/bin/python
+          uv pip install --python "$python" -r pyproject.toml --extra test --extra coverage
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            "$python" tests/check_coverage.py ../baseline
+          else
+            "$python" tests/check_coverage.py
+          fi
 
   codeql:
     name: CodeQL / ${{ matrix.language }}
@@ -84,7 +119,7 @@ jobs:
 
   package:
     name: Verify installed wheel
-    needs: [tests, quality, codeql]
+    needs: [tests, quality, coverage, codeql]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -116,7 +151,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     if: always()
-    needs: [tests, quality, codeql, package]
+    needs: [tests, quality, coverage, codeql, package]
     timeout-minutes: 2
     steps:
       - name: Require every job to succeed
@@ -124,4 +159,4 @@ jobs:
           RESULTS: ${{ join(needs.*.result, ',') }}
         run: |
           echo "Job results: $RESULTS"
-          test "$RESULTS" = 'success,success,success,success'
+          test "$RESULTS" = 'success,success,success,success,success'
