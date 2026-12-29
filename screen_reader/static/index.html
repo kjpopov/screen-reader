@@ -18,28 +18,32 @@
     </header>
 
     <div class="workspace" id="workspace">
-      <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true">
+      <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-controls="sidebar" aria-label="Collapse sidebar" aria-expanded="true">
         <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M10 2 5 8l5 6" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>
       </button>
 
       <aside class="sidebar" id="sidebar">
         <form id="config-form">
           <div class="config-block">
-            <p class="comment"># input</p>
-            <textarea id="text-input" placeholder="// paste the text you want read aloud" spellcheck="false"></textarea>
+            <label class="comment" for="text-input">Text or Markdown</label>
+            <textarea id="text-input" placeholder="Paste the text you want read aloud…" spellcheck="false"></textarea>
             <div class="field-footer"><span id="word-count">0 words</span><span id="char-count">0 chars</span></div>
           </div>
 
           <div class="config-block">
-            <p class="comment"># voice</p>
-            <select id="voice-select" aria-label="Voice"></select>
+            <label class="comment" for="voice-select">Voice</label>
+            <div class="voice-row">
+              <select id="voice-select" disabled></select>
+              <button type="button" class="btn preview-btn" id="preview-btn" disabled>Preview</button>
+            </div>
+            <span id="preview-status" role="status" hidden></span>
           </div>
 
           <div class="config-block">
-            <p class="comment"># reading speed</p>
+            <label class="comment" for="speed-slider">Replay speed</label>
             <div class="speed-row"><input id="speed-slider" type="range" min="0.5" max="2" step="0.05" value="1" aria-label="Replay speed"><span id="speed-value" class="speed-value">1.00×</span></div>
             <div class="speed-marks"><span>slow</span><span>normal</span><span>fast</span></div>
-            <p class="hint">applies to replay · pitch stays natural</p>
+            <p class="hint">Live reading and previews play at normal speed.</p>
           </div>
 
           <div class="config-actions">
@@ -51,8 +55,26 @@
       </aside>
 
       <main class="reader-pane">
+        <div class="type-controls" role="group" aria-label="Reading preferences">
+          <select id="reader-font" aria-label="Reading font">
+            <option value="mono">Mono</option>
+            <option value="sans">Sans serif</option>
+            <option value="serif">Serif</option>
+          </select>
+          <div class="type-size">
+            <button type="button" id="smaller" aria-label="Decrease font size">A−</button>
+            <output id="reader-size" aria-label="Font size"></output>
+            <button type="button" id="larger" aria-label="Increase font size">A+</button>
+          </div>
+          <select id="reader-spacing" aria-label="Line spacing">
+            <option value="1.4">Compact</option>
+            <option value="1.75">Regular</option>
+            <option value="2.1">Relaxed</option>
+          </select>
+          <button type="button" id="type-reset" aria-label="Reset typography">Reset</button>
+        </div>
         <div class="reader-scroll" id="reader-scroll">
-          <div class="reader-empty" id="reader-empty"><p>// paste some text on the left and hit <strong>Generate &amp; read</strong></p><p class="dim">click a word in the reader to play from there</p></div>
+          <div class="reader-empty" id="reader-empty"><p>Paste text and select <strong>Generate &amp; read</strong>.</p><p class="dim">Click any word to listen from there.</p></div>
           <div class="reader-lines" id="reader-lines"></div>
         </div>
       </main>
