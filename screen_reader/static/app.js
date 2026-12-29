@@ -530,7 +530,7 @@ readerLines.addEventListener("click", async event => {
       playBtn.disabled = seekSlider.disabled = false;
       finalAudio.currentTime = timeline.starts[Number(span.dataset.index)];
       updateReplayHighlight();
-      if (finalAudio.paused) await finalAudio.play();
+      if (finalAudio.paused) await startReplay();
       return;
     }
     let byte;
@@ -697,12 +697,21 @@ function finishRun() {
 }
 
 // ---------- Replay controls ----------
+async function startReplay() {
+  try {
+    await finalAudio.play();
+  } catch (error) {
+    // Pause or replacing the recording can interrupt a pending play() request.
+    if (error.name !== "AbortError") throw error;
+  }
+}
+
 playBtn.addEventListener("click", async () => {
   stopPreview();
   try {
     if (finalAudio.paused) {
       finalAudio.playbackRate = settings.speed;
-      await finalAudio.play();
+      await startReplay();
     } else {
       finalAudio.pause();
     }

@@ -4,7 +4,9 @@ import json
 import os
 import time
 import wave
+from io import BytesIO
 from pathlib import Path
+from urllib.parse import parse_qs
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -156,6 +158,26 @@ def exercise(page):
         assert audio.readframes(audio.getnframes()) == PCM + PCM
 
     count = len(requests)
+    # Pause before play() settles. Wait for the pending promise as well as the
+    # pause event: a late rejection must not replace Paused with an error.
+    page.evaluate("""async () => {
+        const audio = document.querySelector('#final-audio');
+        const play = audio.play.bind(audio);
+        let pending;
+        audio.play = () => (pending = play());
+        try {
+            document.querySelectorAll('.word')[2].click();
+            document.querySelector('#play-btn').click();
+            await pending.catch(error => {
+                if (error.name !== 'AbortError') throw error;
+            });
+        } finally {
+            delete audio.play;
+        }
+    }""")
+    expect(status).to_have_text("Paused")
+    expect(error).to_be_hidden()
+
     page.fill("#speed-slider", "1.5")
     words.nth(2).click()
     expect(status).to_have_text("Playing")
@@ -168,6 +190,62 @@ def exercise(page):
     page.click("#play-btn")
     expect(status).to_contain_text("Finished")
     assert len(requests) == count
+
+
+def controls(page):
+    previews = []
+
+    def preview(route):
+        assert route.request.method == "POST"
+        form = parse_qs(route.request.post_data)
+        previews.append(form["voice"])
+        assert form["text"] != [TEXT]
+        if len(previews) == 1:
+            route.fulfill(status=503)
+            return
+        data = BytesIO()
+        with wave.open(data, "wb") as audio:
+            audio.setparams((1, 2, RATE, 0, "NONE", ""))
+            audio.writeframes(PCM * 3)
+        route.fulfill(content_type="audio/wav", body=data.getvalue())
+
+    page.route(ORIGIN + "/api/tts", preview)
+    status = page.locator("#preview-status")
+    button = page.locator("#preview-btn")
+    recording = page.locator("#download-link").get_attribute("href")
+    button.click()
+    expect(status).to_contain_text("Could not play preview")
+    button.click()
+    expect(status).to_have_text("Previewing danny")
+    button.click()
+    expect(status).to_be_hidden()
+    button.click()
+    expect(status).to_have_text("Previewing danny")
+    page.select_option("#voice-select", "eleanor")
+    expect(status).to_be_hidden()
+    assert previews == [["danny"], ["danny"]]
+    expect(page.locator("#download-link")).to_have_attribute("href", recording)
+    expect(page.locator("#text-input")).to_have_value(TEXT)
+
+    page.select_option("#reader-font", "serif")
+    page.select_option("#reader-spacing", "2.1")
+    page.click("#larger")
+    page.select_option("#voice-select", "danny")
+
+
+def persistence(page):
+    page.reload()
+    expect(page.locator("#voice-select")).to_have_value("danny")
+    expect(page.locator("#speed-slider")).to_have_value("1.5")
+    expect(page.locator("#reader-scroll")).to_have_attribute("data-font", "serif")
+    expect(page.locator("#reader-spacing")).to_have_value("2.1")
+    expect(page.locator("#reader-size")).to_have_text("28 px")
+    page.click("#smaller")
+    expect(page.locator("#reader-size")).to_have_text("26 px")
+    page.click("#type-reset")
+    expect(page.locator("#reader-font")).to_have_value("mono")
+    expect(page.locator("#reader-spacing")).to_have_value("1.75")
+    expect(page.locator("#speed-slider")).to_have_value("1.5")
 
 
 def run():
@@ -185,8 +263,10 @@ def run():
             "Profiler.startPreciseCoverage", {"callCount": True, "detailed": True}
         )
         exercise(page)
-        assert not errors, errors
+        controls(page)
         entries = session.send("Profiler.takePreciseCoverage")["result"]
+        persistence(page)
+        assert not errors, errors
         browser.close()
 
     if directory := os.getenv("NODE_V8_COVERAGE"):
